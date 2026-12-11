@@ -41,10 +41,14 @@ final class MediaWatcher {
         @Override public void onMetadataChanged(MediaMetadata metadata) { publishMeta(); }
         @Override public void onPlaybackStateChanged(PlaybackState state) {
             sink.sendMedia(stateMsg());
+            publishActions(false);
             // A paused session may have been overtaken by one that is now playing.
             if (state == null || state.getState() != PlaybackState.STATE_PLAYING) refresh();
         }
         @Override public void onSessionDestroyed() { refresh(); }
+        @Override public void onQueueChanged(java.util.List<android.media.session.MediaSession.QueueItem> queue) {
+            if (queueWanted) sendQueue();
+        }
     };
 
     MediaWatcher(Context ctx, Handler h, Sink sink) {
@@ -139,6 +143,7 @@ final class MediaWatcher {
             sink.sendMedia(artMsg);
         }
         sink.sendMedia(stateMsg());
+        publishActions(true);
     }
 
     private static String first(MediaMetadata md, String... keys) {
@@ -161,6 +166,68 @@ final class MediaWatcher {
         } catch (Exception e) {
             return new byte[0];
         }
+    }
+
+    private String lastActionsKey = "";
+
+    /** Custom actions of the session (YouTube Music: Like, Dislike, Shuffle, Repeat). */
+    private void publishActions(boolean force) {
+        MediaController c = controller;
+        PlaybackState s = c == null ? null : c.getPlaybackState();
+        java.util.List<PlaybackState.CustomAction> acts = s == null ? java.util.Collections.<PlaybackState.CustomAction>emptyList() : s.getCustomActions();
+        StringBuilder key = new StringBuilder();
+        for (PlaybackState.CustomAction a : acts) key.append(a.getAction()).append('=').append(a.getName()).append(';');
+        if (!force && key.toString().equals(lastActionsKey)) return;
+        lastActionsKey = key.toString();
+        Proto.Msg m = new Proto.Msg(Proto.MEDIA_ACTIONS).i(acts.size());
+        for (PlaybackState.CustomAction a : acts) m.s(a.getAction()).s(String.valueOf(a.getName()));
+        sink.sendMedia(m.build());
+    }
+
+    private volatile boolean queueWanted;
+
+    /** Sends the player's "Up next" queue as a list (ids are "q:<queueId>"). */
+    void sendQueue() {
+        h.post(() -> {
+            queueWanted = true;
+            MediaController c = controller;
+            java.util.List<android.media.session.MediaSession.QueueItem> q = c == null ? null : c.getQueue();
+            if (q == null) q = java.util.Collections.emptyList();
+            long active = c == null || c.getPlaybackState() == null ? -1 : c.getPlaybackState().getActiveQueueItemId();
+            int start = 0;
+            for (int i = 0; i < q.size(); i++) if (q.get(i).getQueueId() == active) { start = i; break; }
+            int n = Math.min(q.size() - start, 50);
+            Proto.Msg m = new Proto.Msg(Proto.LIB_ITEMS, 32 * 1024).s("queue")
+                    .s(q.isEmpty() ? "Up next (nothing queued)" : "Up next").i(n);
+            for (int i = start; i < start + n; i++) {
+                android.media.MediaDescription d = q.get(i).getDescription();
+                m.s("q:" + q.get(i).getQueueId())
+                        .s((q.get(i).getQueueId() == active ? "▶ " : "") + (d.getTitle() == null ? "" : d.getTitle()))
+                        .s(d.getSubtitle() == null ? "" : d.getSubtitle().toString())
+                        .b(Proto.ITEM_PLAYABLE).blob(MusicLibrary.icon(d));
+            }
+            sink.sendMedia(m.build());
+        });
+    }
+
+    void skipToQueueItem(long id) {
+        h.post(() -> { if (controller != null) controller.getTransportControls().skipToQueueItem(id); });
+    }
+
+    void playFromSearch(String query) {
+        h.post(() -> {
+            MediaController c = controller;
+            if (c != null && YT_MUSIC.equals(c.getPackageName())) c.getTransportControls().playFromSearch(query, new android.os.Bundle());
+        });
+    }
+
+    boolean hasYtMusicSession() { MediaController c = controller; return c != null && YT_MUSIC.equals(c.getPackageName()); }
+
+    void customAction(String id) {
+        h.post(() -> {
+            MediaController c = controller;
+            if (c != null) c.getTransportControls().sendCustomAction(id, null);
+        });
     }
 
     private byte[] stateMsg() {
@@ -188,6 +255,7 @@ final class MediaWatcher {
                 sink.sendMedia(metaMsg);
                 if (artMsg != null) sink.sendMedia(artMsg);
                 sink.sendMedia(stateMsg());
+                publishActions(true);
             }
         });
     }

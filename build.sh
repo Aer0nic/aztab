@@ -29,10 +29,17 @@ build() { # name minSdk targetSdk
       --min-sdk-version "$min" --target-sdk-version "$target" \
       --version-code "$VERSION" --version-name "1.0.$VERSION" \
       --java "$w/gen" -0 apk "${asset_args[@]}" "${res_args[@]}"
+  if [ -d "$name/aidl" ]; then
+    "$BT/aidl" -I"$name/aidl" -p"$SDK/platforms/android-36/framework.aidl" -o"$w/gen" $(find "$name/aidl" -name '*.aidl')
+  fi
+  local libs=() cp="$BT/core-lambda-stubs.jar"
+  if [ -d "$name/libs" ]; then
+    for j in "$name"/libs/*.jar; do libs+=("$j"); cp="$cp:$j"; done
+  fi
   find "$name/src" common/src "$w/gen" -name '*.java' > "$w/sources.txt"
   "$JAVA_HOME/bin/javac" -nowarn -Xlint:-options -source 8 -target 8 -encoding UTF-8 \
-      -bootclasspath "$JAR" -classpath "$BT/core-lambda-stubs.jar" -d "$w/classes" @"$w/sources.txt"
-  "$BT/d8" --release --min-api "$min" --lib "$JAR" --output "$w/dex" $(find "$w/classes" -name '*.class')
+      -bootclasspath "$JAR" -classpath "$cp" -d "$w/classes" @"$w/sources.txt"
+  "$BT/d8" --release --min-api "$min" --lib "$JAR" --output "$w/dex" $(find "$w/classes" -name '*.class') "${libs[@]}"
   cp "$w/base.apk" "$w/unsigned.apk"
   (cd "$w/dex" && zip -q -j ../unsigned.apk classes.dex)
   "$BT/zipalign" -f -p 4 "$w/unsigned.apk" "$w/aligned.apk"

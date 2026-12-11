@@ -23,8 +23,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** Bluetooth RFCOMM server. One tablet session at a time; a new connection replaces the old one. */
 final class Link {
     private static final String TAG = "AzTabLink";
-    /** If more than this many video bytes are waiting, drop frames until the next keyframe. */
-    private static final int VIDEO_BACKLOG_LIMIT = 96 * 1024;
+    /** Default cap on queued video bytes; HostService tunes it from the measured link rate. */
+    volatile int backlogLimit = 24 * 1024;
 
     interface Handler {
         void onConnected(Session s);
@@ -85,14 +85,44 @@ final class Link {
                 tcpServer = ss;
                 while (running) {
                     java.net.Socket c = ss.accept();
-                    c.setTcpNoDelay(true);
-                    adopt(new Session(c, c.getInputStream(), c.getOutputStream(), c.getInetAddress().getHostAddress() + " (Wi-Fi)"));
+                    new Thread(() -> acceptTcp(c), "aztab-tcp-hs").start();
                 }
             } catch (Exception e) {
                 Log.w(TAG, "tcp loop: " + e);
                 try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
             }
         }
+    }
+
+    /** Adopt a TCP client only once it sends something: bare connect-and-close probes must not replace the live link. */
+    private void acceptTcp(java.net.Socket c) {
+        try {
+            c.setTcpNoDelay(true);
+            c.setSoTimeout(5000);
+            BufferedInputStream in = new BufferedInputStream(c.getInputStream(), 64 * 1024);
+            in.mark(1);
+            if (in.read() < 0) { c.close(); return; }
+            in.reset();
+            c.setSoTimeout(8000);   // the tablet answers PINGs every 2 s; silence means Wi-Fi is gone
+            adopt(new Session(c, in, c.getOutputStream(), c.getInetAddress().getHostAddress() + " (Wi-Fi)"));
+        } catch (IOException e) {
+            try { c.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    /** Local IPv4 addresses on Wi-Fi / hotspot interfaces (not mobile data). */
+    static java.util.List<String> localAddresses() {
+        java.util.List<String> r = new java.util.ArrayList<>();
+        try {
+            for (java.net.NetworkInterface ni : java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
+                String n = ni.getName();
+                if (!ni.isUp() || ni.isLoopback() || n.startsWith("rmnet") || n.startsWith("ccmni") || n.startsWith("v4-")
+                        || n.startsWith("tun") || n.startsWith("ipsec") || n.startsWith("dummy") || n.startsWith("seth")) continue;
+                for (java.net.InetAddress a : java.util.Collections.list(ni.getInetAddresses()))
+                    if (a instanceof java.net.Inet4Address && !a.isLoopbackAddress()) r.add(a.getHostAddress());
+            }
+        } catch (Exception ignored) {}
+        return r;
     }
 
     private void acceptLoop() {
@@ -129,7 +159,13 @@ final class Link {
         /** True until a keyframe gets through (new session, or after dropping frames). */
         private volatile boolean waitKey = true;
         volatile Runnable keyframeRequester;
+        volatile boolean selfHealing;
         volatile long bytesSent;
+        volatile int framesSent, framesDropped, lastKeySize;
+        /** Set when frames were dropped; a keyframe is requested once the queue has drained. */
+        private volatile boolean keyAfterDrain;
+
+        int backlog() { return videoBytes.get(); }
 
         Session(java.io.Closeable sock, InputStream in, OutputStream out, String name) {
             this.sock = sock; this.inStream = in; this.outStream = out; this.name = name;
@@ -156,15 +192,23 @@ final class Link {
             if (closed) return;
             if (key) {
                 waitKey = false;
+                keyAfterDrain = false;
+                lastKeySize = msg.length;
             } else if (waitKey) {
+                framesDropped++;
+                Trace.dropped(msg);
                 return;
-            } else if (videoBytes.get() > VIDEO_BACKLOG_LIMIT) {
-                // Link can't keep up: drop until a fresh keyframe so latency stays bounded.
+            } else if (videoBytes.get() > Math.max(backlogLimit, lastKeySize * 3 / 2)) {
+                framesDropped++;
+                Trace.dropped(msg);
+                if (selfHealing) return;   // intra-refresh repairs the picture within ~1 s, no keyframe needed
+                // Otherwise drop until a keyframe, requested only once the queue drains
+                // (asking immediately just queues another big keyframe behind the backlog).
                 waitKey = true;
-                Runnable r = keyframeRequester;
-                if (r != null) r.run();
+                keyAfterDrain = true;
                 return;
             }
+            framesSent++;
             synchronized (videoSet) { videoSet.add(msg); }
             videoBytes.addAndGet(msg.length);
             queue.offer(msg);
@@ -181,7 +225,13 @@ final class Link {
                     boolean wasVideo;
                     synchronized (videoSet) { wasVideo = videoSet.remove(m); }
                     if (wasVideo) videoBytes.addAndGet(-m.length);
+                    if (keyAfterDrain && videoBytes.get() < backlogLimit / 4) {
+                        keyAfterDrain = false;
+                        Runnable r = keyframeRequester;
+                        if (r != null) r.run();
+                    }
                     if (queue.isEmpty()) out.flush();
+                    if (wasVideo) Trace.sent(m);
                 }
             } catch (Exception e) {
                 Log.i(TAG, "send loop ended: " + e);

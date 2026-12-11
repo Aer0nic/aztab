@@ -58,6 +58,13 @@ public class MainActivity extends Activity implements LinkClient.Listener {
 
     private int quality;
     private volatile boolean sharing;
+    /** Phone runs the app on its own virtual screen (Shizuku) rather than mirroring. */
+    private volatile boolean virtualMode;
+    private ListPanel panel;
+    private volatile List<String> phoneIps = new ArrayList<>();
+    private android.content.BroadcastReceiver wifiWatch;
+    /** The list opens only when ☰ was tapped; song changes just refresh it if it is already open. */
+    private boolean queueRequested;
     private String linkText = "Starting…", statusText = "";
     private boolean linkUp;
     private float videoAspect = 1080f / 2410f;
@@ -87,9 +94,32 @@ public class MainActivity extends Activity implements LinkClient.Listener {
         overlay.setPadding(40, 40, 40, 40);
         overlay.setBackgroundColor(0xFF0B0C0E);
         overlay.setOnClickListener(v -> { if (linkUp && !sharing) link.send(new Proto.Msg(Proto.START_SHARE).build()); });
-        music = new MusicView(this, (cmd, arg) -> link.send(new Proto.Msg(Proto.MEDIA_CMD).b(cmd).l(arg).build()));
+        music = new MusicView(this, new MusicView.Control() {
+            @Override public void media(int cmd, long arg) { link.send(new Proto.Msg(Proto.MEDIA_CMD).b(cmd).l(arg).build()); }
+            @Override public void action(String id) { link.send(new Proto.Msg(Proto.MEDIA_ACTION).s(id).build()); }
+            @Override public void openQueue() {
+                if (panel.getVisibility() == View.VISIBLE) { panel.setVisibility(View.GONE); return; }
+                queueRequested = true;
+                link.send(new Proto.Msg(Proto.LIB_BROWSE).s("queue").build());
+            }
+            @Override public void openSearch() { searchDialog(); }
+        });
+        panel = new ListPanel(this, new ListPanel.Listener() {
+            @Override public void onItem(ListPanel.Item it) {
+                if ((it.flags & Proto.ITEM_BROWSABLE) != 0) {
+                    link.send(new Proto.Msg(Proto.LIB_BROWSE).s(it.id).build());
+                    if (it.id.equals("lib")) panel.setVisibility(View.GONE);
+                } else if ((it.flags & Proto.ITEM_PLAYABLE) != 0) {
+                    link.send(new Proto.Msg(Proto.LIB_PLAY).s(it.id).build());
+                    panel.setVisibility(View.GONE);
+                }
+            }
+            @Override public void onClose() { panel.setVisibility(View.GONE); }
+        });
+        panel.setVisibility(View.GONE);
         root.addView(video);
         root.addView(overlay);
+        root.addView(panel);
         root.addView(music);
         root.addView(dock);
         setContentView(root);
@@ -104,6 +134,7 @@ public class MainActivity extends Activity implements LinkClient.Listener {
 
         rebuildDock();
         link = new LinkClient(this);
+        link.setPrefs(getSharedPreferences("aztab", MODE_PRIVATE));
         String override = getIntent().getStringExtra("phone");   // e.g. adb: --es phone tcp:192.168.43.1:47800
         if (override != null) prefs.edit().putString("phone", override).apply();
         if (getIntent().hasExtra("orient")) prefs.edit().putInt("orient", getIntent().getIntExtra("orient", 0)).apply();
@@ -113,11 +144,14 @@ public class MainActivity extends Activity implements LinkClient.Listener {
         link.setAddress(addr);
         link.start();
         registerReceiver(installReceiver, new IntentFilter(ACTION_INSTALL));
+        // Joined a Wi-Fi network (e.g. the phone's AzTab hotspot): try moving the link onto it.
+        wifiWatch = WifiJoin.watch(this, () -> { if (!phoneIps.isEmpty()) link.tryWifi(phoneIps); });
         updateOverlay();
     }
 
     @Override protected void onResume() {
         super.onResume();
+        setWifiAwake(true);
         immersive();
     }
 
@@ -133,10 +167,31 @@ public class MainActivity extends Activity implements LinkClient.Listener {
                 | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
     }
 
+    private android.net.wifi.WifiManager.WifiLock wifiLock;
+
+    /** Fire OS Wi-Fi power saving stalls incoming video for 0.3-0.6 s at a time; keep the radio awake while open. */
+    private void setWifiAwake(boolean on) {
+        try {
+            if (on && wifiLock == null) {
+                android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+                wifiLock = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "aztab:video");
+                wifiLock.setReferenceCounted(false);
+                wifiLock.acquire();
+            } else if (!on && wifiLock != null) {
+                wifiLock.release();
+                wifiLock = null;
+            }
+        } catch (Exception e) { android.util.Log.w("AzTab", "wifi lock: " + e); }
+    }
+
+    @Override protected void onPause() { setWifiAwake(false); super.onPause(); }
+
     @Override protected void onDestroy() {
+        setWifiAwake(false);
         link.stop();
         decoder.quit();
-        try { unregisterReceiver(installReceiver); } catch (Exception ignored) {}
+        try { unregisterReceiver(installReceiver);
+        try { unregisterReceiver(wifiWatch); } catch (Exception ignored) {} } catch (Exception ignored) {}
         super.onDestroy();
     }
 
@@ -212,17 +267,88 @@ public class MainActivity extends Activity implements LinkClient.Listener {
         List<DockView.Item> top = new ArrayList<>();
         top.add(new DockView.Item(DockView.G_BACK, null, null, () -> nav(Proto.NAV_BACK), null));
         top.add(new DockView.Item(DockView.G_HOME, null, null, () -> nav(Proto.NAV_HOME), () -> nav(Proto.NAV_NOTIFICATIONS)));
-        top.add(new DockView.Item(DockView.G_RECENTS, null, null, () -> nav(Proto.NAV_RECENTS), null));
+        if (!virtualMode) top.add(new DockView.Item(DockView.G_RECENTS, null, null, () -> nav(Proto.NAV_RECENTS), null));
         top.addAll(apps);
         List<DockView.Item> bottom = new ArrayList<>();
         if (linkUp && !sharing) {
             bottom.add(new DockView.Item(DockView.G_SHARE, null, null,
                     () -> link.send(new Proto.Msg(Proto.START_SHARE).build()), null));
         }
+        if (virtualMode) bottom.add(new DockView.Item(DockView.G_TEXT, null, "\u2328", this::keyboardDialog, null));
         bottom.add(new DockView.Item(DockView.G_TEXT, null, Proto.QUALITY_NAMES[quality].substring(0, 1) + "Q",
                 this::cycleQuality, this::settings));
         dock.setItems(top, bottom);
         dock.setConnected(linkUp);
+    }
+
+    // ---------- typing ----------
+
+    private android.widget.EditText input(String hint) {
+        android.widget.EditText e = new android.widget.EditText(this);
+        e.setHint(hint);
+        e.setSingleLine();
+        e.setTextSize(20);
+        return e;
+    }
+
+    private void showWithKeyboard(AlertDialog dlg, android.widget.EditText e) {
+        dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        dlg.setOnDismissListener(x -> immersive());
+        dlg.show();
+        e.requestFocus();
+    }
+
+    /** Type a song, artist or playlist name; the phone plays the best match in YouTube Music. */
+    private void searchDialog() {
+        android.widget.EditText e = input("Song, artist, album or playlist");
+        e.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("Play music")
+                .setView(e)
+                .setPositiveButton("Play", null)
+                .setNegativeButton("Cancel", null)
+                .create();
+        Runnable go = () -> {
+            String q = e.getText().toString().trim();
+            if (q.isEmpty()) return;
+            link.send(new Proto.Msg(Proto.MUSIC_SEARCH).s(q).build());
+            dlg.dismiss();
+        };
+        e.setOnEditorActionListener((v, a, ev) -> { go.run(); return true; });
+        dlg.setOnShowListener(x -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> go.run()));
+        showWithKeyboard(dlg, e);
+    }
+
+    /** Live keyboard for the app on the tablet screen: tap a text field there first, then type here. */
+    private void keyboardDialog() {
+        android.widget.EditText e = input("Tap a text box on the map app, then type");
+        e.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+        final String[] prev = {""};
+        e.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(android.text.Editable ed) {
+                String now = ed.toString(), was = prev[0];
+                int common = 0;
+                while (common < now.length() && common < was.length() && now.charAt(common) == was.charAt(common)) common++;
+                for (int i = common; i < was.length(); i++) link.send(new Proto.Msg(Proto.TYPE_KEY).i(67).build()); // DEL
+                if (common < now.length()) link.send(new Proto.Msg(Proto.TYPE_TEXT).s(now.substring(common)).build());
+                prev[0] = now;
+            }
+        });
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("Keyboard")
+                .setView(e)
+                .setPositiveButton("Enter \u21B5", null)
+                .setNegativeButton("Done", null)
+                .create();
+        Runnable enter = () -> {
+            link.send(new Proto.Msg(Proto.TYPE_KEY).i(66).build());
+            dlg.dismiss();
+        };
+        e.setOnEditorActionListener((v, a, ev) -> { enter.run(); return true; });
+        dlg.setOnShowListener(x -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> enter.run()));
+        showWithKeyboard(dlg, e);
     }
 
     private void nav(int which) { link.send(new Proto.Msg(Proto.NAV).b(which).build()); }
@@ -277,6 +403,19 @@ public class MainActivity extends Activity implements LinkClient.Listener {
 
     // ---------- link ----------
 
+    private int vpW, vpH;
+
+    private void reportViewport(int w, int h) {
+        if (w == vpW && h == vpH) return;
+        vpW = w; vpH = h;
+        sendViewport();
+    }
+
+    private void sendViewport() {
+        if (vpW > 0 && vpH > 0)
+            link.send(new Proto.Msg(Proto.VIEWPORT).i(vpW).i(vpH).i(getResources().getDisplayMetrics().densityDpi).build());
+    }
+
     @Override public byte[] hello() {
         int ver = 0;
         try { ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode; } catch (Exception ignored) {}
@@ -288,6 +427,7 @@ public class MainActivity extends Activity implements LinkClient.Listener {
             boolean changed = linkUp != connected;
             linkUp = connected;
             linkText = text;
+            if (connected && changed) sendViewport();
             if (!connected) sharing = false;
             if (changed) rebuildDock();
             updateOverlay();
@@ -305,6 +445,10 @@ public class MainActivity extends Activity implements LinkClient.Listener {
 
     @Override public void onMessage(byte type, DataInputStream in, int len) throws IOException {
         switch (type) {
+            case Proto.PING:
+                link.send(new Proto.Msg(Proto.PONG).l(in.readLong()).build());
+                sendStats();
+                break;
             case Proto.VIDEO_CONFIG: {
                 int w = in.readInt(), h = in.readInt();
                 decoder.reset(w, h);
@@ -312,6 +456,7 @@ public class MainActivity extends Activity implements LinkClient.Listener {
                 break;
             }
             case Proto.VIDEO_FRAME: {
+                rxBytes += len;
                 int flags = in.readByte();
                 byte[] data = new byte[len - 1];
                 in.readFully(data);
@@ -339,9 +484,11 @@ public class MainActivity extends Activity implements LinkClient.Listener {
             case Proto.STATUS: {
                 boolean sh = in.readByte() != 0;
                 String m = in.readUTF();
+                boolean virt = in.available() > 0 && in.readByte() != 0;   // older phones omit it
                 ui.post(() -> {
-                    boolean changed = sharing != sh;
+                    boolean changed = sharing != sh || virtualMode != virt;
                     sharing = sh;
+                    virtualMode = virt;
                     statusText = m;
                     if (changed) rebuildDock();
                     updateOverlay();
@@ -360,6 +507,52 @@ public class MainActivity extends Activity implements LinkClient.Listener {
                             () -> link.send(new Proto.Msg(Proto.LAUNCH).s(pkg).build()), null));
                 }
                 ui.post(() -> { apps.clear(); apps.addAll(items); rebuildDock(); });
+                break;
+            }
+            case Proto.MEDIA_ACTIONS: {
+                int n = in.readInt();
+                List<String[]> acts = new ArrayList<>();
+                for (int i = 0; i < n; i++) acts.add(new String[]{in.readUTF(), in.readUTF()});
+                ui.post(() -> music.setActions(acts));
+                break;
+            }
+            case Proto.LIB_ITEMS: {
+                String parent = in.readUTF(), title = in.readUTF();
+                int n = in.readInt();
+                List<ListPanel.Item> items = new ArrayList<>();
+                if (parent.equals("queue"))
+                    items.add(new ListPanel.Item("lib", "\uD83D\uDCDA  Your playlists", "Open your YouTube Music library", Proto.ITEM_BROWSABLE, null));
+                for (int i = 0; i < n; i++) {
+                    String id = in.readUTF(), t = in.readUTF(), sub = in.readUTF();
+                    int flags = in.readByte();
+                    byte[] img = Proto.readBlob(in);
+                    Bitmap icon = img.length > 0 ? BitmapFactory.decodeByteArray(img, 0, img.length) : null;
+                    items.add(new ListPanel.Item(id, t, sub, flags, icon));
+                }
+                ui.post(() -> {
+                    boolean open = panel.getVisibility() == View.VISIBLE;
+                    if (parent.equals("queue") && !open && !queueRequested) return;
+                    queueRequested = false;
+                    panel.show(title.isEmpty() ? "Library" : title, items);
+                });
+                break;
+            }
+            case Proto.NET_ADDRS: {
+                int n = in.readInt();
+                List<String> ips = new ArrayList<>();
+                for (int i = 0; i < n; i++) ips.add(in.readUTF());
+                phoneIps = ips;
+                link.tryWifi(ips);
+                break;
+            }
+            case Proto.WIFI_JOIN: {
+                String ssid = in.readUTF(), pass = in.readUTF();
+                WifiJoin.join(this, ssid, pass);
+                break;
+            }
+            case Proto.LIB_ERROR: {
+                String m = in.readUTF();
+                ui.post(() -> android.widget.Toast.makeText(this, m, android.widget.Toast.LENGTH_LONG).show());
                 break;
             }
             case Proto.APK_BEGIN: {
@@ -384,6 +577,18 @@ public class MainActivity extends Activity implements LinkClient.Listener {
                 break;
             }
         }
+    }
+
+    private volatile int rxBytes;
+    private long lastStatsAt = SystemClock.elapsedRealtime();
+
+    private void sendStats() {
+        long now = SystemClock.elapsedRealtime();
+        int[] d = decoder.takeStats();
+        int rx = rxBytes;
+        rxBytes = 0;
+        link.send(new Proto.Msg(Proto.STATS).i(d[0]).i(d[1]).i(d[2]).i(rx).i((int) (now - lastStatsAt)).build());
+        lastStatsAt = now;
     }
 
     // ---------- self-update ----------
@@ -437,26 +642,21 @@ public class MainActivity extends Activity implements LinkClient.Listener {
             float dp = getResources().getDisplayMetrics().density;
             int W = r - l, H = b - t;
             int dockW = Math.round(64 * dp);
-            int availW = W - dockW;
-            float a = videoAspect;
-            int sideMin = Math.round(230 * dp), barMin = Math.round(110 * dp);
-            // option A: music as side panel
-            int aw = availW - sideMin, ah = H;
-            int[] va = fit(aw, ah, a);
-            // option B: music as bottom bar
-            int[] vb = fit(availW, H - barMin, a);
-            int vx, vy, vw, vh, mx, my, mw, mh;
-            if ((long) va[0] * va[1] >= (long) vb[0] * vb[1]) {
-                vw = va[0]; vh = va[1]; vx = dockW; vy = (H - vh) / 2;
-                mx = dockW + vw; my = 0; mw = W - mx; mh = H;
-            } else {
-                vw = vb[0]; vh = vb[1]; vx = dockW + (availW - vw) / 2; vy = 0;
-                mx = dockW; my = vh; mw = availW; mh = H - vh;
-            }
+            int stripH = Math.round(72 * dp);
+            int boxW = W - dockW, boxH = H - stripH;
+            // The video area is what the phone's virtual screen is shaped to.
+            reportViewport(boxW, boxH);
+            int[] v = fit(boxW, boxH, videoAspect);
+            // Within a few % (encoder sizes are rounded to 16 px): just fill the box.
+            if (v[0] > boxW * 0.96f && v[1] > boxH * 0.96f) { v[0] = boxW; v[1] = boxH; }
+            int vx = dockW + (boxW - v[0]) / 2, vy = (boxH - v[1]) / 2;
             dock.layout(0, 0, dockW, H);
-            video.layout(vx, vy, vx + vw, vy + vh);
-            overlay.layout(vx, vy, vx + vw, vy + vh);
-            music.layout(mx, my, mx + mw, my + mh);
+            video.layout(vx, vy, vx + v[0], vy + v[1]);
+            overlay.layout(dockW, 0, W, boxH);
+            int pw = Math.min(boxW, Math.round(460 * dp));
+            panel.measure(MeasureSpec.makeMeasureSpec(pw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(boxH, MeasureSpec.EXACTLY));
+            panel.layout(W - pw, 0, W, boxH);
+            music.layout(dockW, boxH, W, H);
         }
 
         private int[] fit(int bw, int bh, float aspect) {

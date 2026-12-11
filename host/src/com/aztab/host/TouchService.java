@@ -40,7 +40,16 @@ public class TouchService extends AccessibilityService {
         Stroke(int start) { this.start = start; this.end = start; }
     }
 
-    @Override protected void onServiceConnected() { instance = this; Log.i(TAG, "connected"); }
+    @Override protected void onServiceConnected() {
+        instance = this;
+        Log.i(TAG, "connected");
+        // The system binds us at boot and after app updates: bring the Bluetooth host up with it.
+        if (HostService.instance == null
+                && checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            try { startForegroundService(new Intent(this, HostService.class)); }
+            catch (Exception e) { Log.w(TAG, "could not start host service", e); }
+        }
+    }
     @Override public boolean onUnbind(Intent intent) { Log.i(TAG, "unbind"); if (instance == this) instance = null; return super.onUnbind(intent); }
     @Override public void onDestroy() { Log.i(TAG, "destroy"); if (instance == this) instance = null; super.onDestroy(); }
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {}

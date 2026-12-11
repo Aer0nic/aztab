@@ -17,6 +17,8 @@ final class VideoDecoder {
 
     private static final class Item {
         final int flags; final byte[] data; final int w, h; final boolean reset;
+        final long rxUs = System.nanoTime() / 1000;
+        final long rxWall = System.currentTimeMillis();
         Item(int flags, byte[] data) { this.flags = flags; this.data = data; w = h = 0; reset = false; }
         Item(int w, int h) { flags = 0; data = null; this.w = w; this.h = h; reset = true; }
     }
@@ -40,6 +42,24 @@ final class VideoDecoder {
 
     long frames() { return frames; }
 
+    // delay from network receive to render, accumulated for STATS
+    private long delaySum, delayCount, delayMax;
+    private final java.util.ArrayDeque<Long> rxTimes = new java.util.ArrayDeque<>();
+    // per-frame trace: adb shell setprop log.tag.AzTabTrace DEBUG
+    private final java.util.ArrayDeque<long[]> traceQ = new java.util.ArrayDeque<>();
+    private long lastRenderUs, traceN;
+
+    /** Returns {frames, avgDelayMs, maxDelayMs} since the last call. */
+    synchronized int[] takeStats() {
+        int[] r = {(int) delayCount, delayCount == 0 ? 0 : (int) (delaySum / delayCount / 1000), (int) (delayMax / 1000)};
+        delaySum = delayCount = delayMax = 0;
+        return r;
+    }
+
+    private synchronized void noteDelay(long us) {
+        delaySum += us; delayCount++; if (us > delayMax) delayMax = us;
+    }
+
     void setSurface(Surface s) {
         surface = s;
         surfaceChanged = true;
@@ -59,6 +79,8 @@ final class VideoDecoder {
     void quit() { running = false; queue.offer(new Item(0, null)); }
 
     private void release() {
+        rxTimes.clear();
+        traceQ.clear();
         if (codec != null) {
             try { codec.stop(); } catch (Exception ignored) {}
             try { codec.release(); } catch (Exception ignored) {}
@@ -73,6 +95,9 @@ final class VideoDecoder {
         try {
             MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
             f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, Math.max(256 * 1024, w * h));
+            f.setInteger("low-latency", 1);           // MediaFormat.KEY_LOW_LATENCY (API 30+); harmless before
+            f.setInteger("vdec-lowlatency", 1);       // MediaTek decoders (Fire HD 8): don't hold frames back
+            f.setInteger(MediaFormat.KEY_PRIORITY, 0); // realtime
             codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             codec.configure(f, s, null, 0);
             codec.start();
@@ -87,7 +112,9 @@ final class VideoDecoder {
         }
     }
 
-    private void feed(int codecFlags, byte[] data) {
+    private void feed(int codecFlags, byte[] data) { feed(codecFlags, data, System.nanoTime() / 1000); }
+
+    private void feed(int codecFlags, byte[] data, long ptsUs) {
         try {
             int idx = -1;
             for (int tries = 0; tries < 50 && idx < 0; tries++) {
@@ -99,7 +126,8 @@ final class VideoDecoder {
             b.clear();
             if (data.length > b.capacity()) { codec.queueInputBuffer(idx, 0, 0, 0, 0); return; }
             b.put(data);
-            codec.queueInputBuffer(idx, 0, data.length, System.nanoTime() / 1000, codecFlags);
+            codec.queueInputBuffer(idx, 0, data.length, ptsUs, codecFlags);
+            if ((codecFlags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) rxTimes.addLast(ptsUs);
         } catch (Exception e) {
             Log.w(TAG, "feed", e);
             release();
@@ -112,8 +140,19 @@ final class VideoDecoder {
             while (true) {
                 int idx = codec.dequeueOutputBuffer(info, 0);
                 if (idx >= 0) {
-                    codec.releaseOutputBuffer(idx, true);
+                    // After a network stall frames arrive in a burst: show only the newest instead of
+                    // replaying the backlog in fast-forward (still decoded, so the picture stays intact).
+                    codec.releaseOutputBuffer(idx, queue.isEmpty());
                     frames++;
+                    Long rx = rxTimes.pollFirst();
+                    long nowUs = System.nanoTime() / 1000;
+                    if (rx != null) noteDelay(nowUs - rx);
+                    long[] t = traceQ.pollFirst();
+                    if (t != null) {
+                        Log.d("AzTabTrace", "R " + (traceN++) + " sz=" + t[2] + " rxwall=" + t[1] + " dec=" + (nowUs - t[0]) / 1000
+                                + " gap=" + (lastRenderUs == 0 ? 0 : (nowUs - lastRenderUs) / 1000) + " q=" + queue.size());
+                    }
+                    lastRenderUs = nowUs;
                 } else if (idx == MediaCodec.INFO_TRY_AGAIN_LATER) {
                     break;
                 }
@@ -146,7 +185,11 @@ final class VideoDecoder {
                         else ensureCodec();
                     } else if (ensureCodec()) {
                         if (key) waitKey = false;
-                        if (!waitKey) feed(key ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0, it.data);
+                        if (!waitKey) {
+                            if (android.util.Log.isLoggable("AzTabTrace", android.util.Log.DEBUG))
+                                traceQ.addLast(new long[]{it.rxUs, it.rxWall, it.data.length});
+                            feed(key ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0, it.data, it.rxUs);
+                        }
                     }
                 } else {
                     ensureCodec();

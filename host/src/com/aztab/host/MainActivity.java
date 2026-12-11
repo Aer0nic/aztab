@@ -24,7 +24,9 @@ public class MainActivity extends Activity {
     private static final int REQ_SHARE = 1, REQ_PERMS = 2;
     private final Handler h = new Handler(Looper.getMainLooper());
     private TextView status;
-    private Button shareBtn, touchBtn, mediaBtn, permBtn;
+    private Button shareBtn, touchBtn, mediaBtn, permBtn, shizukuBtn;
+    private TextView shizukuStatus, wifiStatus;
+    private android.widget.Switch wifiSwitch, awakeSwitch;
     private boolean autoShare;
 
     private final Runnable tick = new Runnable() {
@@ -62,6 +64,73 @@ public class MainActivity extends Activity {
                 startService(new Intent(this, HostService.class).setAction(HostService.ACTION_STOP_SHARE));
             } else requestShare();
         });
+        // ---- Shizuku ----
+        TextView sh = new TextView(this);
+        sh.setText("Tablet screen mode (Shizuku)");
+        sh.setTextSize(20);
+        sh.setTypeface(Typeface.DEFAULT_BOLD);
+        sh.setPadding(0, dp(24), 0, dp(4));
+        col.addView(sh);
+        TextView about = new TextView(this);
+        about.setTextSize(14);
+        about.setLineSpacing(0, 1.15f);
+        about.setText("Shizuku is a free, open-source app that lets other apps use the same permissions you get "
+                + "when a computer is connected with USB debugging, without rooting the phone.\n\n"
+                + "Why AzTab needs it: a normal app can only copy what is already on your phone's screen. With "
+                + "Shizuku, AzTab can run Maps or Uber Eats on its own tablet-shaped screen, like Android Auto:\n"
+                + "  • the map fills the tablet instead of a narrow phone-shaped strip\n"
+                + "  • taps and drags go only to that app, live, while you keep using the phone for something else\n"
+                + "  • no \"share your screen\" prompt, and it keeps working with the phone locked\n\n"
+                + "Without Shizuku, AzTab falls back to mirroring the phone screen.\n\n"
+                + "Shizuku must be started again after every phone reboot: open Shizuku, tap \"Start\" under "
+                + "Wireless debugging (it guides you through pairing once). Wi-Fi must be on for that step.");
+        col.addView(about);
+        shizukuStatus = new TextView(this);
+        shizukuStatus.setTextSize(15);
+        shizukuStatus.setPadding(0, dp(8), 0, 0);
+        col.addView(shizukuStatus);
+        shizukuBtn = button(col, "Install Shizuku", v -> shizukuAction());
+
+        // ---- Wi-Fi ----
+        col.addView(heading("Faster connection (Wi-Fi)"));
+        col.addView(para("Bluetooth is slow (about 0.6 Mbit/s with ~100 ms delay), so the tablet picture is soft "
+                + "and a bit laggy. When the tablet connects, AzTab can start a private Wi-Fi link between just "
+                + "the phone and the tablet and switch the picture to it automatically: about 10× the speed and "
+                + "a few ms of delay.\n\n"
+                + "  • nothing to set up on the tablet: it receives the network name and password over Bluetooth\n"
+                + "  • it is a local-only hotspot: no internet is shared, so it uses no mobile data\n"
+                + "  • your phone stays on its normal Wi-Fi / mobile data, and car Bluetooth audio is unaffected\n"
+                + "  • if Wi-Fi drops, the tablet falls back to Bluetooth by itself\n"
+                + "  • it turns off 30 s after the tablet disconnects\n\n"
+                + "Android asks for the \"Nearby devices\" permission to create the hotspot. Not used for location."));
+        wifiSwitch = toggle(col, "Use Wi-Fi when the tablet connects", "hotspot", true, on -> {
+            if (on && checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED)
+                requestPermissions(new String[]{Manifest.permission.NEARBY_WIFI_DEVICES}, REQ_PERMS);
+            if (HostService.instance != null) HostService.instance.hotspotPrefChanged();
+        });
+        wifiStatus = new TextView(this);
+        wifiStatus.setTextSize(15);
+        wifiStatus.setPadding(0, dp(4), 0, 0);
+        col.addView(wifiStatus);
+
+        // ---- Phone screen ----
+        col.addView(heading("Phone screen while driving"));
+        col.addView(para("Android stops every screen, the tablet's included, when the phone goes to sleep. So while "
+                + "the tablet is connected, turning the phone screen off (power button or timeout) keeps the phone "
+                + "awake with its screen switched off (with Shizuku) or pure black at minimum brightness (without). "
+                + "The tablet keeps working, and taps on the dark phone screen are ignored.\n\n"
+                + "To use the phone: press the power button (or double-tap the screen) and you get the normal lock screen."));
+        awakeSwitch = toggle(col, "Keep the tablet running when the phone screen is off", "keepAwake", true, on -> {});
+
+        TextView other = heading("Other");
+        col.addView(other);
+        if (false) {
+        TextView other0 = new TextView(this);
+        other0.setText("Other");
+        other.setTextSize(20);
+        other.setTypeface(Typeface.DEFAULT_BOLD);
+        other.setPadding(0, dp(24), 0, dp(4));
+        }
         button(col, "Send tablet app via Bluetooth (first install)", v -> shareApk());
         button(col, "Quit (stop service)", v -> {
             startService(new Intent(this, HostService.class).setAction(HostService.ACTION_QUIT));
@@ -74,12 +143,51 @@ public class MainActivity extends Activity {
         setContentView(sv);
         autoShare = getIntent().getBooleanExtra("share", false);
         if (getIntent().getBooleanExtra("sendApk", false)) h.postDelayed(this::shareApk, 500);
+        debugBrowse(getIntent());
+    }
+
+    /** adb: am start -n com.aztab.host/.MainActivity --es debugBrowse "" (or a media id) */
+    private void debugBrowse(Intent i) {
+        if (i.hasExtra("debugBrowse"))
+            startService(new Intent(this, HostService.class).setAction("com.aztab.host.DEBUG_BROWSE").putExtra("id", i.getStringExtra("debugBrowse")));
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (intent.getBooleanExtra("share", false)) { autoShare = true; }
         if (intent.getBooleanExtra("sendApk", false)) h.postDelayed(this::shareApk, 500);
+        debugBrowse(intent);
+    }
+
+    private TextView heading(String t) {
+        TextView v = new TextView(this);
+        v.setText(t);
+        v.setTextSize(20);
+        v.setTypeface(Typeface.DEFAULT_BOLD);
+        v.setPadding(0, dp(24), 0, dp(4));
+        return v;
+    }
+
+    private TextView para(String t) {
+        TextView v = new TextView(this);
+        v.setTextSize(14);
+        v.setLineSpacing(0, 1.15f);
+        v.setText(t);
+        return v;
+    }
+
+    interface OnToggle { void on(boolean on); }
+
+    private android.widget.Switch toggle(LinearLayout parent, String text, String pref, boolean def, OnToggle cb) {
+        android.widget.Switch sw = new android.widget.Switch(this);
+        sw.setText(text);
+        sw.setTextSize(16);
+        sw.setPadding(0, dp(12), 0, dp(4));
+        android.content.SharedPreferences p = getSharedPreferences("host", MODE_PRIVATE);
+        sw.setChecked(p.getBoolean(pref, def));
+        sw.setOnCheckedChangeListener((b, on) -> { p.edit().putBoolean(pref, on).apply(); cb.on(on); });
+        parent.addView(sw, new LinearLayout.LayoutParams(-1, -2));
+        return sw;
     }
 
     private Button button(LinearLayout parent, String text, View.OnClickListener l) {
@@ -114,6 +222,29 @@ public class MainActivity extends Activity {
         ensureService();
         MediaProjectionManager mpm = getSystemService(MediaProjectionManager.class);
         startActivityForResult(mpm.createScreenCaptureIntent(), REQ_SHARE);
+    }
+
+    private void shizukuAction() {
+        switch (ShizukuHelper.state(this)) {
+            case NOT_INSTALLED:
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=" + ShizukuHelper.PKG)));
+                } catch (Exception e) {
+                    startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/RikkaApps/Shizuku/releases/latest")));
+                }
+                break;
+            case NOT_RUNNING: {
+                Intent i = getPackageManager().getLaunchIntentForPackage(ShizukuHelper.PKG);
+                if (i != null) startActivity(i);
+                break;
+            }
+            case NO_PERMISSION:
+                ShizukuHelper.requestPermission();
+                break;
+            case READY:
+                if (HostService.instance != null) HostService.instance.shizukuChanged();
+                break;
+        }
     }
 
     private void shareApk() {
@@ -177,6 +308,32 @@ public class MainActivity extends Activity {
             if (s.lastError() != null) sb.append("\nError: ").append(s.lastError());
         }
         status.setText(sb);
+        boolean nearby = checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED;
+        String w;
+        if (!wifiSwitch.isChecked()) w = "Wi-Fi link: off (Bluetooth only)";
+        else if (!nearby) w = "Wi-Fi link: ✘ tap the switch again to allow \"Nearby devices\"";
+        else if (s == null) w = "Wi-Fi link: waiting for the service";
+        else w = "Hotspot: " + s.hotspotState() + "\nTablet link: " + (!s.tabletConnected() ? "not connected" : s.onWifi() ? "✔ Wi-Fi (fast)" : "Bluetooth");
+        wifiStatus.setText(w);
+        ShizukuHelper.State st = ShizukuHelper.state(this);
+        switch (st) {
+            case NOT_INSTALLED:
+                shizukuStatus.setText("Shizuku: ✘ not installed");
+                shizukuBtn.setText("Install Shizuku (Play Store)");
+                break;
+            case NOT_RUNNING:
+                shizukuStatus.setText("Shizuku: installed, ✘ not running (start it after each reboot)");
+                shizukuBtn.setText("Open Shizuku to start it");
+                break;
+            case NO_PERMISSION:
+                shizukuStatus.setText("Shizuku: running, ✘ AzTab not allowed yet");
+                shizukuBtn.setText("Allow AzTab to use Shizuku");
+                break;
+            default:
+                shizukuStatus.setText("Shizuku: ✔ ready" + (s != null && s.isVirtual() ? " — tablet screen running" : ""));
+                shizukuBtn.setText("Reconnect Shizuku");
+        }
+        if (s != null && st == ShizukuHelper.State.READY) s.shizukuChanged();
         permBtn.setVisibility(hasBtPerm() ? View.GONE : View.VISIBLE);
         touchBtn.setVisibility(touch ? View.GONE : View.VISIBLE);
         mediaBtn.setVisibility(s != null && s.mediaAccess() ? View.GONE : View.VISIBLE);

@@ -17,9 +17,22 @@ import android.view.View;
 
 import com.aztab.proto.Proto;
 
-/** Now-playing card: art, title/artist, progress, prev/play/next. Adapts to a tall panel or a wide bar. */
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Slim now-playing strip: [art] title/artist ...  [👎] [⏮] [⏯] [⏭] [👍]  [☰] [🔍]
+ * with a thin progress line along the top edge (tap it to seek).
+ */
 final class MusicView extends View {
-    interface Control { void media(int cmd, long arg); }
+    interface Control {
+        void media(int cmd, long arg);
+        void action(String customActionId);
+        void openQueue();
+        void openSearch();
+    }
+
+    private static final int B_DOWN = 1, B_PREV = 2, B_PLAY = 3, B_NEXT = 4, B_UP = 5, B_QUEUE = 6, B_SEARCH = 7;
 
     private final float d;
     private final Control control;
@@ -33,11 +46,14 @@ final class MusicView extends View {
     private long posAt, posClock;
     private float speed = 1f;
     private Bitmap art;
+    /** Custom actions from the player: {id, name}. */
+    private final List<String[]> actions = new ArrayList<>();
 
-    private final RectF rArt = new RectF(), rPrev = new RectF(), rPlay = new RectF(), rNext = new RectF(), rBar = new RectF();
-    private float textX, textY, textW;
-    private boolean tall, centered;
-    private int pressed; // 0 none, 1 prev, 2 play, 3 next
+    private final RectF rArt = new RectF(), rBar = new RectF();
+    private final List<RectF> rects = new ArrayList<>();
+    private final List<Integer> ids = new ArrayList<>();
+    private float textX, textW;
+    private int pressed;
 
     MusicView(Context c, Control control) {
         super(c);
@@ -57,6 +73,29 @@ final class MusicView extends View {
 
     void setArt(Bitmap b) { art = b; invalidate(); }
 
+    void setActions(List<String[]> a) {
+        actions.clear();
+        actions.addAll(a);
+        requestLayoutParts();
+    }
+
+    /** Thumbs-up / thumbs-down action and whether it is currently "on". */
+    private String[] thumb(boolean up) {
+        for (String[] a : actions) {
+            String n = a[1].toLowerCase();
+            boolean dis = n.contains("dislike") || n.contains("thumbs down") || n.contains("thumb down");
+            boolean like = !dis && (n.contains("like") || n.contains("thumbs up") || n.contains("thumb up"));
+            if (up ? like : dis) return a;
+        }
+        return null;
+    }
+
+    private static boolean isOn(String[] a) {
+        if (a == null) return false;
+        String n = a[1].toLowerCase();
+        return n.contains("remove") || n.contains("undo") || n.contains("liked") || n.startsWith("un");
+    }
+
     private long position() {
         long pos = posAt;
         if (playing) pos += (long) ((SystemClock.elapsedRealtime() - posClock) * speed);
@@ -66,35 +105,31 @@ final class MusicView extends View {
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) { layoutParts(w, h); }
 
+    private void requestLayoutParts() { layoutParts(getWidth(), getHeight()); invalidate(); }
+
     private void layoutParts(int w, int h) {
-        float pad = 16 * d;
-        tall = h > w * 0.9f;
-        if (tall) {
-            float artSize = Math.min(w - 2 * pad, h * 0.42f);
-            rArt.set((w - artSize) / 2, pad * 1.5f, (w + artSize) / 2, pad * 1.5f + artSize);
-            textX = pad; textW = w - 2 * pad; textY = rArt.bottom + pad * 2f;
-            centered = true;
-            float barY = textY + 64 * d;
-            rBar.set(pad, barY, w - pad, barY + 4 * d);
-            float btn = Math.min(84 * d, (w - 2 * pad) / 3.6f);
-            float by = Math.min(h - pad - btn, rBar.bottom + 40 * d);
-            float cx = w / 2f;
-            rPlay.set(cx - btn / 2, by, cx + btn / 2, by + btn);
-            rPrev.set(rPlay.left - btn * 1.2f, by, rPlay.left - btn * 0.2f, by + btn);
-            rNext.set(rPlay.right + btn * 0.2f, by, rPlay.right + btn * 1.2f, by + btn);
-        } else {
-            float artSize = Math.min(h - 2 * pad, w * 0.22f);
-            rArt.set(pad, (h - artSize) / 2, pad + artSize, (h + artSize) / 2);
-            // keep at least ~45% of the width after the art for text
-            float btn = Math.min(Math.min(h * 0.5f, 64 * d), (w - rArt.right - pad) * 0.55f / 3.45f);
-            float by = (h - btn) / 2 - 6 * d;
-            rNext.set(w - pad - btn, by, w - pad, by + btn);
-            rPlay.set(rNext.left - btn * 1.15f, by, rNext.left - btn * 0.15f, by + btn);
-            rPrev.set(rPlay.left - btn * 1.15f, by, rPlay.left - btn * 0.15f, by + btn);
-            textX = rArt.right + pad; textW = rPrev.left - pad - textX; textY = pad + 22 * d;
-            centered = false;
-            rBar.set(textX, h - pad - 4 * d, w - pad, h - pad);
+        rects.clear();
+        ids.clear();
+        if (w <= 0 || h <= 0) return;
+        float sp = Math.min(12 * d, h * 0.12f);
+        float artSize = h - 2 * sp;
+        rArt.set(sp, sp, sp + artSize, sp + artSize);
+        float btn = Math.min(h * 0.72f, 60 * d);
+        float gap = btn * 0.22f;
+        int[] order = {B_SEARCH, B_QUEUE, B_UP, B_NEXT, B_PLAY, B_PREV, B_DOWN};   // laid out right to left
+        float x = w - sp;
+        for (int id : order) {
+            if (id == B_UP && thumb(true) == null) continue;
+            if (id == B_DOWN && thumb(false) == null) continue;
+            float bw = id == B_PLAY ? btn * 1.15f : btn;
+            if (id == B_UP) x -= gap * 2;           // small separation between groups
+            rects.add(0, new RectF(x - bw, (h - bw) / 2, x, (h + bw) / 2));
+            ids.add(0, id);
+            x -= bw + gap;
         }
+        textX = rArt.right + sp * 1.5f;
+        textW = Math.max(0, x - sp - textX);
+        rBar.set(0, 0, w, 3 * d);
     }
 
     @Override protected void onDraw(Canvas c) {
@@ -102,7 +137,7 @@ final class MusicView extends View {
         c.drawColor(0xFF16171B);
         // art
         p.setStyle(Paint.Style.FILL);
-        float rad = 12 * d;
+        float rad = 8 * d;
         if (art != null) {
             BitmapShader sh = new BitmapShader(art, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
             Matrix m = new Matrix();
@@ -116,55 +151,34 @@ final class MusicView extends View {
         } else {
             p.setColor(0xFF2A2C31);
             c.drawRoundRect(rArt, rad, rad, p);
-            p.setColor(0xFF55585F);
             tp.setColor(0xFF55585F);
-            tp.setTextSize(rArt.height() * 0.4f);
+            tp.setTextSize(rArt.height() * 0.5f);
             tp.setTextAlign(Paint.Align.CENTER);
-            c.drawText("♪", rArt.centerX(), rArt.centerY() + rArt.height() * 0.14f, tp);
+            c.drawText("♪", rArt.centerX(), rArt.centerY() + rArt.height() * 0.17f, tp);
         }
         // text
-        tp.setTextAlign(centered ? Paint.Align.CENTER : Paint.Align.LEFT);
-        float tx = centered ? textX + textW / 2 : textX;
-        float big = tall ? 22 * d : 19 * d;
+        float big = Math.min(18 * d, h * 0.24f);
+        tp.setTextAlign(Paint.Align.LEFT);
         tp.setTextSize(big);
         tp.setColor(0xFFF2F2F4);
         tp.setFakeBoldText(true);
         String t = title.isEmpty() ? "Nothing playing" : title;
-        c.drawText(TextUtils.ellipsize(t, tp, textW, TextUtils.TruncateAt.END).toString(), tx, textY, tp);
+        c.drawText(TextUtils.ellipsize(t, tp, textW, TextUtils.TruncateAt.END).toString(), textX, h * 0.44f, tp);
         tp.setFakeBoldText(false);
-        tp.setTextSize(big * 0.78f);
+        tp.setTextSize(big * 0.8f);
         tp.setColor(0xFFA9ACB3);
-        String sub = artist.isEmpty() ? app : (app.isEmpty() ? artist : artist);
-        c.drawText(TextUtils.ellipsize(sub, tp, textW, TextUtils.TruncateAt.END).toString(), tx, textY + big * 1.35f, tp);
-        if (tall && !app.isEmpty()) {
-            tp.setTextSize(big * 0.6f);
-            tp.setColor(0xFF6E7179);
-            c.drawText(app, tx, textY + big * 2.4f, tp);
-        }
-        // progress
-        p.setColor(0xFF34363C);
-        c.drawRoundRect(rBar, 2 * d, 2 * d, p);
+        String sub = artist.isEmpty() ? app : artist;
         long pos = position();
+        if (duration > 0) sub = fmt(pos) + " / " + fmt(duration) + "   " + sub;
+        c.drawText(TextUtils.ellipsize(sub, tp, textW, TextUtils.TruncateAt.END).toString(), textX, h * 0.44f + big * 1.3f, tp);
+        // progress line
+        p.setColor(0xFF2A2C31);
+        c.drawRect(rBar, p);
         if (duration > 0) {
-            float f = Math.max(0, Math.min(1, pos / (float) duration));
             p.setColor(0xFFFF2D55);
-            c.drawRoundRect(new RectF(rBar.left, rBar.top, rBar.left + rBar.width() * f, rBar.bottom), 2 * d, 2 * d, p);
-            tp.setTextSize(12 * d);
-            tp.setColor(0xFF8A8D94);
-            if (tall) {
-                tp.setTextAlign(Paint.Align.LEFT);
-                c.drawText(fmt(pos), rBar.left, rBar.bottom + 18 * d, tp);
-                tp.setTextAlign(Paint.Align.RIGHT);
-                c.drawText(fmt(duration), rBar.right, rBar.bottom + 18 * d, tp);
-            } else {
-                tp.setTextAlign(Paint.Align.LEFT);
-                c.drawText(fmt(pos) + " / " + fmt(duration), textX, rBar.top - 8 * d, tp);
-            }
+            c.drawRect(rBar.left, rBar.top, rBar.left + rBar.width() * Math.max(0, Math.min(1, pos / (float) duration)), rBar.bottom, p);
         }
-        // buttons
-        drawBtn(c, rPrev, 1);
-        drawBtn(c, rPlay, 2);
-        drawBtn(c, rNext, 3);
+        for (int i = 0; i < rects.size(); i++) drawBtn(c, rects.get(i), ids.get(i));
         if (playing) postInvalidateDelayed(500);
     }
 
@@ -173,43 +187,62 @@ final class MusicView extends View {
         return (s / 60) + ":" + (s % 60 < 10 ? "0" : "") + (s % 60);
     }
 
-    private void drawBtn(Canvas c, RectF r, int which) {
+    private void drawBtn(Canvas c, RectF r, int id) {
         float cx = r.centerX(), cy = r.centerY(), s = r.width() * 0.22f;
         p.setStyle(Paint.Style.FILL);
-        if (which == 2) {
-            p.setColor(pressed == 2 ? 0xFFCCCCCC : 0xFFF2F2F4);
+        boolean on = (id == B_UP && isOn(thumb(true))) || (id == B_DOWN && isOn(thumb(false)));
+        if (id == B_PLAY) {
+            p.setColor(pressed == id ? 0xFFCCCCCC : 0xFFF2F2F4);
             c.drawCircle(cx, cy, r.width() / 2, p);
-            p.setColor(0xFF16171B);
-        } else {
-            if (pressed == which) { p.setColor(0xFF2C2E33); c.drawCircle(cx, cy, r.width() / 2, p); }
-            p.setColor(0xFFF2F2F4);
+        } else if (pressed == id || on) {
+            p.setColor(on ? 0xFF3A6FD8 : 0xFF2C2E33);
+            c.drawCircle(cx, cy, r.width() / 2, p);
         }
+        p.setColor(id == B_PLAY ? 0xFF16171B : 0xFFF2F2F4);
         path.reset();
-        if (which == 2) {
-            if (playing) {
-                c.drawRect(cx - s * 0.75f, cy - s, cx - s * 0.25f, cy + s, p);
-                c.drawRect(cx + s * 0.25f, cy - s, cx + s * 0.75f, cy + s, p);
-            } else {
-                path.moveTo(cx - s * 0.6f, cy - s); path.lineTo(cx + s, cy); path.lineTo(cx - s * 0.6f, cy + s); path.close();
+        switch (id) {
+            case B_PLAY:
+                if (playing) {
+                    c.drawRect(cx - s * 0.75f, cy - s, cx - s * 0.25f, cy + s, p);
+                    c.drawRect(cx + s * 0.25f, cy - s, cx + s * 0.75f, cy + s, p);
+                } else {
+                    path.moveTo(cx - s * 0.6f, cy - s); path.lineTo(cx + s, cy); path.lineTo(cx - s * 0.6f, cy + s); path.close();
+                    c.drawPath(path, p);
+                }
+                break;
+            case B_PREV:
+            case B_NEXT: {
+                float dir = id == B_NEXT ? 1 : -1;
+                path.moveTo(cx - dir * s, cy - s); path.lineTo(cx + dir * s * 0.5f, cy); path.lineTo(cx - dir * s, cy + s); path.close();
                 c.drawPath(path, p);
+                c.drawRect(Math.min(cx + dir * s * 0.5f, cx + dir * s * 0.85f), cy - s, Math.max(cx + dir * s * 0.5f, cx + dir * s * 0.85f), cy + s, p);
+                break;
             }
-        } else {
-            float dir = which == 3 ? 1 : -1;
-            path.moveTo(cx - dir * s, cy - s); path.lineTo(cx + dir * s * 0.5f, cy); path.lineTo(cx - dir * s, cy + s); path.close();
-            c.drawPath(path, p);
-            c.drawRect(Math.min(cx + dir * s * 0.5f, cx + dir * s * 0.85f), cy - s, Math.max(cx + dir * s * 0.5f, cx + dir * s * 0.85f), cy + s, p);
+            case B_QUEUE:
+                for (int i = -1; i <= 1; i++) c.drawRect(cx - s, cy + i * s * 0.7f - s * 0.12f, cx + s, cy + i * s * 0.7f + s * 0.12f, p);
+                break;
+            case B_SEARCH:
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(2.5f * d);
+                c.drawCircle(cx - s * 0.2f, cy - s * 0.2f, s * 0.65f, p);
+                c.drawLine(cx + s * 0.25f, cy + s * 0.25f, cx + s, cy + s, p);
+                p.setStyle(Paint.Style.FILL);
+                break;
+            default: // thumbs: emoji renders on Fire OS
+                tp.setTextAlign(Paint.Align.CENTER);
+                tp.setTextSize(r.height() * 0.45f);
+                c.drawText(id == B_UP ? "👍" : "👎", cx, cy + r.height() * 0.16f, tp);
         }
     }
 
     private int hit(float x, float y) {
-        float slop = 10 * d;
-        if (grow(rPrev, slop).contains(x, y)) return 1;
-        if (grow(rPlay, slop).contains(x, y)) return 2;
-        if (grow(rNext, slop).contains(x, y)) return 3;
+        float slop = 8 * d;
+        for (int i = 0; i < rects.size(); i++) {
+            RectF r = rects.get(i);
+            if (x >= r.left - slop && x <= r.right + slop && y >= r.top - slop && y <= r.bottom + slop) return ids.get(i);
+        }
         return 0;
     }
-
-    private static RectF grow(RectF r, float s) { return new RectF(r.left - s, r.top - s, r.right + s, r.bottom + s); }
 
     @Override public boolean onTouchEvent(MotionEvent e) {
         switch (e.getActionMasked()) {
@@ -218,12 +251,10 @@ final class MusicView extends View {
                 invalidate();
                 return true;
             case MotionEvent.ACTION_UP: {
-                int h = hit(e.getX(), e.getY());
-                if (h != 0 && h == pressed) {
-                    control.media(h == 1 ? Proto.CMD_PREV : h == 2 ? Proto.CMD_PLAYPAUSE : Proto.CMD_NEXT, 0);
-                    if (h == 2) { playing = !playing; posAt = position(); posClock = SystemClock.elapsedRealtime(); }
-                } else if (pressed == 0 && duration > 0 && grow(rBar, 18 * d).contains(e.getX(), e.getY())) {
-                    long to = (long) (duration * Math.max(0, Math.min(1, (e.getX() - rBar.left) / rBar.width())));
+                int id = hit(e.getX(), e.getY());
+                if (id != 0 && id == pressed) click(id);
+                else if (pressed == 0 && duration > 0 && e.getY() < 18 * d) {
+                    long to = (long) (duration * Math.max(0, Math.min(1, e.getX() / getWidth())));
                     control.media(Proto.CMD_SEEK, to);
                     setState(playing, to, speed);
                 }
@@ -237,5 +268,23 @@ final class MusicView extends View {
                 return true;
         }
         return true;
+    }
+
+    private void click(int id) {
+        switch (id) {
+            case B_PREV: control.media(Proto.CMD_PREV, 0); break;
+            case B_NEXT: control.media(Proto.CMD_NEXT, 0); break;
+            case B_PLAY:
+                control.media(Proto.CMD_PLAYPAUSE, 0);
+                posAt = position(); posClock = SystemClock.elapsedRealtime(); playing = !playing;
+                break;
+            case B_UP: case B_DOWN: {
+                String[] a = thumb(id == B_UP);
+                if (a != null) control.action(a[0]);
+                break;
+            }
+            case B_QUEUE: control.openQueue(); break;
+            case B_SEARCH: control.openSearch(); break;
+        }
     }
 }

@@ -52,7 +52,50 @@ final class ScreenStreamer {
         h = new Handler(thread.getLooper());
     }
 
-    boolean isActive() { return projection != null; }
+    // Virtual-screen mode (Shizuku): the app runs on its own display that renders into our encoder.
+    private IVirtualScreen remote;
+    private volatile int remoteDisplayId = -1;
+    private int viewW, viewH, viewDpi;
+
+    boolean isActive() { return projection != null || remoteDisplayId >= 0; }
+    boolean isVirtual() { return remoteDisplayId >= 0; }
+
+    /** Starts a tablet-shaped virtual display. viewW/viewH = tablet video area in px, viewDpi = tablet density. */
+    void startVirtual(IVirtualScreen svc, int vw, int vh, int vdpi, Runnable onReady) {
+        h.post(() -> {
+            try {
+                stopInternal(false);
+                remote = svc;
+                viewW = vw; viewH = vh; viewDpi = vdpi;
+                contentW = vw; contentH = vh;
+                createEncoder();
+                remoteDisplayId = svc.create("AzTab", videoW, videoH, virtualDpi(), encSurface);
+                if (onReady != null) onReady.run();
+            } catch (Exception e) {
+                Log.e(TAG, "virtual start failed", e);
+                remote = null;
+                remoteDisplayId = -1;
+                releaseEncoder();
+                sink.onStopped();
+            }
+        });
+    }
+
+    /** Tablet layout changed: reshape the virtual display. */
+    void setViewport(int vw, int vh, int vdpi) {
+        h.post(() -> {
+            if (!isVirtual() || (vw == viewW && vh == viewH && vdpi == viewDpi)) return;
+            viewW = vw; viewH = vh; viewDpi = vdpi;
+            contentW = vw; contentH = vh;
+            reconfigure();
+        });
+    }
+
+    /** Density so the app's UI appears at the tablet's native size after scaling. */
+    private int virtualDpi() {
+        int d = Math.round(viewDpi * (videoW / (float) Math.max(1, viewW)));
+        return Math.max(120, Math.min(480, d));
+    }
     int videoW() { return videoW; }
     int videoH() { return videoH; }
     byte[] csdMsg() { return csdMsg; }
@@ -99,7 +142,28 @@ final class ScreenStreamer {
     void setQuality(int q) {
         if (q < 0 || q >= Proto.QUALITY_PRESETS.length || q == quality) return;
         quality = q;
-        h.post(() -> { if (projection != null) reconfigure(); });
+        bitrate = 0;
+        h.post(() -> { if (isActive()) reconfigure(); });
+    }
+
+    private volatile int bitrate;
+    private volatile boolean intraRefresh;
+
+    /** True when lost frames heal by themselves (intra-refresh), so no keyframe is needed to recover. */
+    boolean selfHealing() { return intraRefresh; }
+
+    int maxBitrate() { return Proto.QUALITY_PRESETS[quality][1]; }
+    int bitrate() { return bitrate > 0 ? Math.min(bitrate, maxBitrate()) : Math.min(500_000, maxBitrate()); }
+
+    /** Changes the encoder bitrate on the fly (adaptive rate control). */
+    void setBitrate(int bps) {
+        bitrate = bps;
+        h.post(() -> {
+            if (enc == null) return;
+            Bundle b = new Bundle();
+            b.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrate());
+            try { enc.setParameters(b); } catch (Exception ignored) {}
+        });
     }
 
     void requestKeyframe() {
@@ -120,16 +184,35 @@ final class ScreenStreamer {
         videoH = align(Math.round(contentH * scale));
         MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, videoW, videoH);
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        f.setInteger(MediaFormat.KEY_BIT_RATE, preset[1]);
+        f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate());
         f.setInteger(MediaFormat.KEY_FRAME_RATE, preset[2]);
         f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, preset[2]);
-        f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 4);
+        // Keyframes are big and stall a slow link, so only send them on demand (new viewer / recovery).
+        f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 60);
         f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 250_000);
         f.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
         f.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
         f.setInteger(MediaFormat.KEY_PRIORITY, 0);
         f.setInteger(MediaFormat.KEY_LATENCY, 1);
         MediaCodec c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+        // Big keyframes stall Bluetooth for seconds. Prefer intra-refresh (the picture is refreshed in
+        // slices across ~1 s of frames) and constant bitrate (no single frame balloons).
+        intraRefresh = false;
+        try {
+            MediaCodecInfo.CodecCapabilities caps = c.getCodecInfo().getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            intraRefresh = caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_IntraRefresh);
+            boolean cbr = caps.getEncoderCapabilities().isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+            if (intraRefresh) f.setInteger(MediaFormat.KEY_INTRA_REFRESH_PERIOD, preset[2]);
+            if (cbr) f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+            if (!intraRefresh) {
+                // Keep keyframes small (~tens of KB): coarser I-frames, later P-frames sharpen the picture.
+                f.setInteger(MediaFormat.KEY_VIDEO_QP_I_MIN, 32);
+                f.setInteger(MediaFormat.KEY_VIDEO_QP_I_MAX, 44);
+            }
+            Log.i(TAG, "encoder " + c.getName() + " intraRefresh=" + intraRefresh + " cbr=" + cbr);
+        } catch (Exception e) {
+            Log.w(TAG, "caps", e);
+        }
         try {
             c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         } catch (Exception e) {
@@ -140,7 +223,7 @@ final class ScreenStreamer {
             g.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             g.setInteger(MediaFormat.KEY_BIT_RATE, preset[1]);
             g.setInteger(MediaFormat.KEY_FRAME_RATE, preset[2]);
-            g.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 4);
+            g.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 60);
             g.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 250_000);
             c.configure(g, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         }
@@ -167,6 +250,7 @@ final class ScreenStreamer {
                             csdMsg = msg;
                             sink.onVideoConfig(videoW, videoH, msg);
                         } else {
+                            Trace.encoded(msg, info.presentationTimeUs, System.nanoTime() / 1000);
                             sink.onVideoFrame(msg, key);
                         }
                     }
@@ -201,6 +285,19 @@ final class ScreenStreamer {
     }
 
     private void reconfigure() {
+        if (isVirtual()) {
+            try {
+                remote.setSurface(null);
+                releaseEncoder();
+                createEncoder();
+                remote.resize(videoW, videoH, virtualDpi());
+                remote.setSurface(encSurface);
+            } catch (Exception e) {
+                Log.e(TAG, "virtual reconfigure failed", e);
+                stopInternal(true);
+            }
+            return;
+        }
         if (projection == null || vd == null) return;
         try {
             vd.setSurface(null);
@@ -215,7 +312,12 @@ final class ScreenStreamer {
     }
 
     private void stopInternal(boolean notify) {
-        boolean wasActive = projection != null;
+        boolean wasActive = isActive();
+        if (remote != null) {
+            try { remote.release(); } catch (Exception ignored) {}
+            remote = null;
+            remoteDisplayId = -1;
+        }
         if (vd != null) { vd.release(); vd = null; }
         releaseEncoder();
         if (projection != null) {

@@ -11,6 +11,22 @@ downloaded file and allow installs from the browser when asked:
 open it, and grant Bluetooth, touch control (Accessibility) and music info (Notification access).
 Later tablet updates are pushed from the phone over Bluetooth automatically.
 
+**Optional but recommended — [Shizuku](https://shizuku.rikka.app/):** lets apps run on their own tablet-sized
+screen (independent of what the phone shows) and lets the phone's screen turn fully off while the tablet keeps going.
+
+## Features
+- **Independent tablet screen** (with Shizuku): Maps, Uber Eats, YouTube Music, etc. run on a virtual display
+  sized for the tablet while the phone shows something else. Tablet keyboard (⌨) types into it.
+- **Phone screen off while driving**: pressing power turns the phone's panel off but the tablet keeps running;
+  press power again to use the phone normally. Falls back to a black screen without Shizuku.
+- **Fast Wi-Fi link**: connects over Bluetooth, then switches to Wi-Fi automatically (the phone's regular
+  hotspot, or a private no-internet hotspot it creates and sends to the tablet). Falls back to Bluetooth if
+  Wi-Fi drops; reconnects by itself when you come back in range. Bluetooth is only used for car audio then.
+- **Music**: play/pause/skip/seek, 👍/👎, Up Next queue, your playlists, and search (YouTube Music).
+- **Smoothness**: adaptive bitrate, low-latency decoding; while on Wi-Fi the tablet pauses its own Bluetooth,
+  because on the Fire HD 8 its Bluetooth scans (Alexa, fitness apps) blank Wi-Fi for ~0.5 s every ~10 s.
+- Latency debugging: `adb shell setprop log.tag.AzTabTrace DEBUG` on both devices logs per-frame timings.
+
 ## How it works
 
 Two tiny plain-Java apps (no Gradle/AndroidX). Build with `./build.sh` (needs JDK 17 and an Android SDK with build-tools 36 and platform 36; set `SDK=` in an untracked `local.env` or `ANDROID_HOME`) → `build/host.apk` (phone) and
@@ -40,3 +56,6 @@ older build, the phone pushes the new one over Bluetooth and the tablet shows th
 ## Quality presets (long side px / bitrate / fps)
 Low 800/600k/15 · Medium 1024/1M/20 (default) · High 1280/1.6M/24 · Max 1600/2.5M/30.
 Bluetooth Classic realistically carries ~1–2 Mbps; Medium/High are the sensible BT settings.
+
+## Third-party
+`host/libs/shizuku-*.jar`: [Shizuku API](https://github.com/RikkaApps/Shizuku-API) 13.1.5, Apache License 2.0.

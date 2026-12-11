@@ -26,6 +26,15 @@ public final class Proto {
     public static final byte QUALITY = 6;     // int quality
     public static final byte REQ_KEYFRAME = 7;
     public static final byte START_SHARE = 8; // ask phone to show the screen-share prompt
+    public static final byte PONG = 9;        // long phoneTimeMs (echo of PING)
+    public static final byte LIB_BROWSE = 12;  // UTF parentId ("" = library root)
+    public static final byte LIB_PLAY = 13;    // UTF mediaId
+    public static final byte MUSIC_SEARCH = 14; // UTF query
+    public static final byte MEDIA_ACTION = 15; // UTF custom action id (thumbs up/down, ...)
+    public static final byte TYPE_TEXT = 16;   // UTF text typed on the tablet keyboard
+    public static final byte TYPE_KEY = 17;    // int Android keycode (Enter, Del)
+    public static final byte VIEWPORT = 11;   // int w, int h, int dpi (tablet video area)
+    public static final byte STATS = 10;      // int framesRendered, int avgDelayMs, int maxDelayMs, int rxBytes, int intervalMs
 
     // ---- phone -> tablet ----
     public static final byte VIDEO_CONFIG = 20; // int w, int h
@@ -33,11 +42,18 @@ public final class Proto {
     public static final byte MEDIA_META = 22;   // UTF title, artist, album, app; long durationMs
     public static final byte MEDIA_STATE = 23;  // byte playing, long positionMs, float speed
     public static final byte MEDIA_ART = 24;    // jpeg bytes (empty = none)
-    public static final byte STATUS = 25;       // byte sharing(0/1), UTF message
+    public static final byte STATUS = 25;       // byte sharing(0/1), UTF message, byte virtual(0/1)
     public static final byte APK_BEGIN = 26;    // int versionCode, int size
     public static final byte APK_DATA = 27;     // bytes
     public static final byte APK_END = 28;
     public static final byte APPS = 29;         // int n, then n x (UTF pkg, UTF label, int len, png)
+    public static final byte PING = 30;         // long phoneTimeMs
+    public static final byte LIB_ITEMS = 31;    // UTF parentId, UTF title, int n, n x (UTF id, UTF title, UTF subtitle, byte flags, blob jpeg)
+    public static final byte LIB_ERROR = 32;    // UTF message
+    public static final byte MEDIA_ACTIONS = 33; // int n, n x (UTF id, UTF name)
+    public static final byte WIFI_JOIN = 35;    // UTF ssid, UTF passphrase — the phone's private AzTab hotspot
+    public static final byte NET_ADDRS = 34;    // int n, n x UTF ipv4 — phone's local addresses for a Wi-Fi upgrade
+    public static final int ITEM_BROWSABLE = 1, ITEM_PLAYABLE = 2;
 
     public static final byte TOUCH_DOWN = 0, TOUCH_MOVE = 1, TOUCH_UP = 2, TOUCH_CANCEL = 3;
     public static final byte CMD_PLAYPAUSE = 0, CMD_NEXT = 1, CMD_PREV = 2, CMD_SEEK = 3;
