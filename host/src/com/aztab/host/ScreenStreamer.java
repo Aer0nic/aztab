@@ -91,9 +91,14 @@ final class ScreenStreamer {
         });
     }
 
-    /** Density so the app's UI appears at the tablet's native size after scaling. */
+    /**
+     * Density so the app's UI appears at the tablet's native size after scaling, capped so the screen's
+     * smallest side is at least 600dp. Android 16+ then treats it as a large screen and ignores portrait
+     * locks (e.g. Uber Driver), so apps fill it instead of being letterboxed into a phone-shaped strip.
+     */
     private int virtualDpi() {
         int d = Math.round(viewDpi * (videoW / (float) Math.max(1, viewW)));
+        d = Math.min(d, Math.min(videoW, videoH) * 160 / 600);   // floor: rounding up would drop below 600dp
         return Math.max(120, Math.min(480, d));
     }
     int videoW() { return videoW; }

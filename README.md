@@ -15,7 +15,7 @@ Later tablet updates are pushed from the phone over Bluetooth automatically.
 screen (independent of what the phone shows) and lets the phone's screen turn fully off while the tablet keeps going.
 
 ## Features
-- **Independent tablet screen** (with Shizuku): Maps, Uber Eats, YouTube Music, etc. run on a virtual display
+- **Independent tablet screen** (with Shizuku): Maps, Uber Driver, YouTube Music, etc. run on a virtual display
   sized for the tablet while the phone shows something else. Tablet keyboard (⌨) types into it.
 - **Phone screen off while driving**: pressing power turns the phone's panel off but the tablet keeps running;
   press power again to use the phone normally. Falls back to a black screen without Shizuku.

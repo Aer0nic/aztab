@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
         about.setText("Shizuku is a free, open-source app that lets other apps use the same permissions you get "
                 + "when a computer is connected with USB debugging, without rooting the phone.\n\n"
                 + "Why AzTab needs it: a normal app can only copy what is already on your phone's screen. With "
-                + "Shizuku, AzTab can run Maps or Uber Eats on its own tablet-shaped screen, like Android Auto:\n"
+                + "Shizuku, AzTab can run Maps or Uber Driver on its own tablet-shaped screen, like Android Auto:\n"
                 + "  • the map fills the tablet instead of a narrow phone-shaped strip\n"
                 + "  • taps and drags go only to that app, live, while you keep using the phone for something else\n"
                 + "  • no \"share your screen\" prompt, and it keeps working with the phone locked\n\n"

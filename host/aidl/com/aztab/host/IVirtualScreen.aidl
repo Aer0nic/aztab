@@ -22,4 +22,6 @@ interface IVirtualScreen {
     oneway void wakeUp() = 10;
     /** Physical phone screen panel on/off while Android stays awake. Returns false if unsupported. */
     boolean setPanelPower(boolean on) = 11;
+    /** True if {@code pkg} has a task on the virtual display (apps like Maps can pull theirs to the phone). */
+    boolean hasTaskOn(String pkg) = 12;
 }

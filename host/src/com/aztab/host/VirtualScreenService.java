@@ -154,6 +154,32 @@ public class VirtualScreenService extends IVirtualScreen.Stub {
         try { new ProcessBuilder("input", "keyevent", "KEYCODE_WAKEUP").start().waitFor(); } catch (Exception ignored) {}
     }
 
+    @Override public boolean hasTaskOn(String pkg) {
+        if (displayId < 0) return false;
+        try {
+            Process p = new ProcessBuilder("am", "stack", "list").redirectErrorStream(true).start();
+            boolean found = false;
+            int display = -1;
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    int at = line.indexOf(" displayId=");
+                    if (line.startsWith("RootTask ") && at >= 0) {
+                        String v = line.substring(at + 11).split(" ")[0];
+                        try { display = Integer.parseInt(v); } catch (NumberFormatException e) { display = -1; }
+                    } else if (display == displayId && line.contains("taskId=") && line.contains(": " + pkg + "/")) {
+                        found = true;
+                    }
+                }
+            }
+            p.waitFor();
+            return found;
+        } catch (Exception e) {
+            Log.w(TAG, "hasTaskOn", e);
+            return true;   // unknown: don't relaunch on a guess
+        }
+    }
+
     @Override public String launchUri(String pkg, String uri) {
         return am("-a", "android.intent.action.VIEW", "-d", uri, "-p", pkg);
     }

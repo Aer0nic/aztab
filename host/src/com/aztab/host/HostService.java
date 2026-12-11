@@ -34,7 +34,7 @@ public class HostService extends Service implements Link.Handler, ScreenStreamer
 
     /** Apps offered as shortcuts on the tablet dock (only installed ones are sent). */
     static final String[] SHORTCUTS = {
-            "com.ubercab.driver", "com.ubercab.eats", "com.google.android.apps.maps", "com.waze",
+            "com.ubercab.driver", "com.google.android.apps.maps", "com.waze",
             "com.google.android.apps.youtube.music", "com.spotify.music",
             "com.doordash.driverapp", "com.grubhub.driver",
     };
@@ -243,6 +243,11 @@ public class HostService extends Service implements Link.Handler, ScreenStreamer
     private final android.content.BroadcastReceiver screenOff = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context c, Intent i) {
             if (!link.isConnected() || !streamer.isVirtual()) return;
+            // Google Maps' lock-screen navigation hands back to its full app on the phone's own screen,
+            // dragging its task off the tablet (which then shows whatever was underneath). Put it back.
+            wh.removeCallbacks(reclaimTablet);
+            wh.postDelayed(reclaimTablet, 1500);
+            wh.postDelayed(reclaimTablet, 4000);
             if (!getSharedPreferences("host", MODE_PRIVATE).getBoolean("keepAwake", true)) return;
             IVirtualScreen svc = shizuku.service();
             if (svc != null) try { svc.wakeUp(); } catch (Exception ignored) {}
@@ -261,6 +266,20 @@ public class HostService extends Service implements Link.Handler, ScreenStreamer
             else try { startActivity(b); } catch (Exception e) { Log.w(TAG, "blackout", e); }
             wh.postDelayed(() -> setPanel(false), 700);
         }
+    };
+
+    /** Relaunches the tablet's app on the tablet if something moved its task to the phone's screen. */
+    private final Runnable reclaimTablet = () -> {
+        IVirtualScreen svc = shizuku.service();
+        if (svc == null || !streamer.isVirtual() || !link.isConnected()) return;
+        String pkg = lastApp();
+        try {
+            if (svc.hasTaskOn(pkg)) return;
+        } catch (Exception e) {
+            return;
+        }
+        Log.i(TAG, pkg + " left the tablet screen while the phone was off: moving it back");
+        launchOnVirtual(pkg);
     };
 
     private final Runnable tabletGone = () -> {

@@ -27,7 +27,7 @@
 
     <application
         android:label="AzTab Host"
-        android:icon="@android:drawable/stat_sys_data_bluetooth"
+        android:icon="@mipmap/ic_launcher"
         android:allowBackup="false">
 
         <activity android:name=".BlackoutActivity" android:exported="false"

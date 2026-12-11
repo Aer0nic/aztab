@@ -62,7 +62,7 @@ public final class Proto {
 
     /** Quality presets: long side of the video in px, bitrate bps, max fps. */
     public static final int[][] QUALITY_PRESETS = {
-            {800, 600_000, 15},
+            {800, 600_000, 60},
             {1024, 1_000_000, 20},
             {1280, 1_600_000, 24},
             {1600, 2_500_000, 30},
