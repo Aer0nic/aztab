@@ -9,10 +9,20 @@ downloaded file and allow installs from the browser when asked:
 
 **Phone (Android 12+):** install `AzTabHost.apk` from the [latest release](https://github.com/Aer0nic/aztab/releases/latest),
 open it, and grant Bluetooth, touch control (Accessibility) and music info (Notification access).
+Sideloaded apps get Accessibility and Notification access greyed out at first: Settings › Apps › AzTab Host ›
+⋮ › **Allow restricted settings**, then turn them on.
 Later tablet updates are pushed from the phone over Bluetooth automatically.
 
-**Optional but recommended — [Shizuku](https://shizuku.rikka.app/):** lets apps run on their own tablet-sized
+**Optional but recommended — Shizuku:** lets apps run on their own tablet-sized
 screen (independent of what the phone shows) and lets the phone's screen turn fully off while the tablet keeps going.
+AzTab Host installs it with one tap ([thedjchi's Shizuku](https://github.com/thedjchi/Shizuku), bundled) and shows
+the one-time wireless-debugging pairing steps. Then turn on **Start on boot** in Shizuku's settings (⚙): it restarts
+itself after every reboot once the phone is on Wi-Fi.
+- If another Shizuku build is installed (Play Store / official), AzTab offers to replace it; remove it from any other
+  profile too (work profile, Island…), or Android refuses the new one.
+- Some Android 17 builds report USB debugging as off to apps, which blocks Shizuku's own **Start** button. Start it
+  once from a computer instead (Shizuku › Start by connecting to a computer › View command); after that it
+  auto-starts on every reboot without one.
 
 ## Features
 - **Independent tablet screen** (with Shizuku): Maps, Uber Driver, YouTube Music, etc. run on a virtual display
@@ -54,8 +64,10 @@ older build, the phone pushes the new one over Bluetooth and the tablet shows th
 - Wi-Fi mode: `--es phone tcp:<phone-ip>:47800` (e.g. phone hotspot gateway).
 
 ## Quality presets (long side px / bitrate / fps)
-Low 800/600k/15 · Medium 1024/1M/20 (default) · High 1280/1.6M/24 · Max 1600/2.5M/30.
+Low 800/600k/60 · Medium 1024/1M/20 (default) · High 1280/1.6M/24 · Max 1600/2.5M/30.
 Bluetooth Classic realistically carries ~1–2 Mbps; Medium/High are the sensible BT settings.
 
 ## Third-party
 `host/libs/shizuku-*.jar`: [Shizuku API](https://github.com/RikkaApps/Shizuku-API) 13.1.5, Apache License 2.0.
+Bundled Shizuku app: [thedjchi/Shizuku](https://github.com/thedjchi/Shizuku) v13.7.0, Apache License 2.0
+(`third_party/shizuku/LICENSE`), downloaded and hash-checked by `build.sh`.

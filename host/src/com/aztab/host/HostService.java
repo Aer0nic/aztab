@@ -87,7 +87,10 @@ public class HostService extends Service implements Link.Handler, ScreenStreamer
         wh.postDelayed(statsTick, 2000);
         shizuku = new ShizukuHelper(this, new ShizukuHelper.Listener() {
             @Override public void onShizukuChanged() {}
-            @Override public void onServiceReady(IVirtualScreen svc) { wh.post(HostService.this::maybeStartVirtual); }
+            @Override public void onServiceReady(IVirtualScreen svc) {
+                wh.post(() -> prepareAutoStart(svc));
+                wh.post(HostService.this::maybeStartVirtual);
+            }
             @Override public void onServiceLost() { if (streamer.isVirtual()) streamer.stop(); }
         });
         shizuku.bindIfReady();
@@ -122,6 +125,18 @@ public class HostService extends Service implements Link.Handler, ScreenStreamer
     }
 
     ShizukuHelper.State shizukuState() { return ShizukuHelper.state(this); }
+
+    /** Problems from the last auto-start setup (empty when it worked, null before it ran). */
+    volatile String autoStartProblem;
+
+    /** With Shizuku running, make sure it will also start itself after the next reboot. */
+    private void prepareAutoStart(IVirtualScreen svc) {
+        try {
+            autoStartProblem = svc.prepareAutoStart();
+        } catch (Exception e) {
+            autoStartProblem = String.valueOf(e);
+        }
+    }
     void shizukuChanged() { shizuku.bindIfReady(); }
     boolean isVirtual() { return streamer.isVirtual(); }
 

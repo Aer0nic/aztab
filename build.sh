@@ -48,8 +48,26 @@ build() { # name minSdk targetSdk
   echo "built $OUT/$name.apk ($(stat -c %s "$OUT/$name.apk") bytes, version $VERSION)"
 }
 
+# Shizuku (thedjchi's fork, Apache-2.0) bundled in the phone app for one-tap install. The fork is used
+# because it restarts itself after a reboot reliably (waits for Wi-Fi, 15 s mDNS search, retries);
+# the official build tries once for 3 s and often misses. Pinned by hash: a changed file fails the build.
+SHIZUKU_URL=https://github.com/thedjchi/Shizuku/releases/download/v13.7.0-thedjchi/shizuku-v13.7.0-thedjchi.apk
+SHIZUKU_SHA256=6ea6dee65d5ddc626b6b75b2c2f67f8cc547fa47d7b437e6892639c37eaffe43
+fetch_shizuku() {
+  local f=$OUT/cache/$(basename "$SHIZUKU_URL")
+  mkdir -p "$OUT/cache"
+  if ! echo "$SHIZUKU_SHA256  $f" | sha256sum -c --quiet 2>/dev/null; then
+    curl -fsSL -o "$f.part" "$SHIZUKU_URL"
+    echo "$SHIZUKU_SHA256  $f.part" | sha256sum -c --quiet || { echo "Shizuku APK hash mismatch" >&2; rm -f "$f.part"; exit 1; }
+    mv "$f.part" "$f"
+  fi
+  cp "$f" host/assets/shizuku.apk
+  cp third_party/shizuku/LICENSE host/assets/shizuku-LICENSE.txt
+}
+
 build display 22 28
 mkdir -p host/assets
+fetch_shizuku
 cp $OUT/display.apk host/assets/display.apk
 echo "$VERSION" > host/assets/display.ver
 build host 31 35

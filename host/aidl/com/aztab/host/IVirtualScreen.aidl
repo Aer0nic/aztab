@@ -24,4 +24,10 @@ interface IVirtualScreen {
     boolean setPanelPower(boolean on) = 11;
     /** True if {@code pkg} has a task on the virtual display (apps like Maps can pull theirs to the phone). */
     boolean hasTaskOn(String pkg) = 12;
+    /**
+     * Helps Shizuku restart itself after a reboot: lets it toggle wireless debugging and keeps it and
+     * AzTab out of battery optimisation. ("Start on boot" itself can only be switched on in Shizuku:
+     * the shell may not change another app's components.) Returns problems, empty if none.
+     */
+    String prepareAutoStart() = 13;
 }

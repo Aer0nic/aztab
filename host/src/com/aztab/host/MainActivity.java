@@ -25,7 +25,10 @@ public class MainActivity extends Activity {
     private final Handler h = new Handler(Looper.getMainLooper());
     private TextView status;
     private Button shareBtn, touchBtn, mediaBtn, permBtn, shizukuBtn;
-    private TextView shizukuStatus, wifiStatus;
+    private TextView shizukuStatus, wifiStatus, autoStartStatus, devStep;
+    private Button switchBtn, bootBtn;
+    private LinearLayout pairBox;
+    private android.content.BroadcastReceiver installReceiver;
     private android.widget.Switch wifiSwitch, awakeSwitch;
     private boolean autoShare;
 
@@ -82,14 +85,50 @@ public class MainActivity extends Activity {
                 + "  • taps and drags go only to that app, live, while you keep using the phone for something else\n"
                 + "  • no \"share your screen\" prompt, and it keeps working with the phone locked\n\n"
                 + "Without Shizuku, AzTab falls back to mirroring the phone screen.\n\n"
-                + "Shizuku must be started again after every phone reboot: open Shizuku, tap \"Start\" under "
-                + "Wireless debugging (it guides you through pairing once). Wi-Fi must be on for that step.");
+                + "AzTab installs Shizuku for you (a version that restarts itself after a reboot). Pairing it with "
+                + "wireless debugging is a one-time, 5-minute step that Android requires a person to do; the "
+                + "steps appear below when it's needed. After a reboot, Shizuku starts by itself once the phone "
+                + "is on Wi-Fi.");
         col.addView(about);
         shizukuStatus = new TextView(this);
         shizukuStatus.setTextSize(15);
         shizukuStatus.setPadding(0, dp(8), 0, 0);
         col.addView(shizukuStatus);
         shizukuBtn = button(col, "Install Shizuku", v -> shizukuAction());
+
+        // One-time pairing guide, shown while Shizuku is installed but not running.
+        pairBox = new LinearLayout(this);
+        pairBox.setOrientation(LinearLayout.VERTICAL);
+        col.addView(pairBox);
+        TextView pt = para("First time (or Shizuku was reinstalled)? Pair it once. Wi-Fi must be on:");
+        pt.setTypeface(Typeface.DEFAULT_BOLD);
+        pt.setPadding(0, dp(16), 0, 0);
+        pairBox.addView(pt);
+        // Android hides whether Developer options are on from apps, so this step is always shown.
+        devStep = para("1. If Developer options aren't on yet: open About phone and tap \"Build number\" 7 times "
+                + "(enter your PIN if asked). Already on? Skip to step 2.");
+        devStep.setPadding(0, dp(8), 0, 0);
+        pairBox.addView(devStep);
+        button(pairBox, "Open About phone", v -> ShizukuSetup.openAboutPhone(this));
+        pairBox.addView(stepText("2. Open Shizuku and tap \"Pair\" under Wireless debugging. Shizuku shows a notification that waits for a code."));
+        button(pairBox, "Open Shizuku", v -> ShizukuSetup.openShizuku(this));
+        pairBox.addView(stepText("3. Turn on Wireless debugging (tap \"Allow\" for this network), then tap the Wireless debugging row itself, "
+                + "then \"Pair device with pairing code\". "
+                + "Pull down the notifications and type the 6-digit code into Shizuku's notification."));
+        button(pairBox, "Open Wireless debugging", v -> ShizukuSetup.openWirelessDebugging(this));
+        pairBox.addView(stepText("4. Back in Shizuku, tap \"Start\". Then return here and allow AzTab.\n"
+                + "If Shizuku says \"USB debugging is not enabled\" although it is on: some Android 17 builds hide "
+                + "that setting from apps, which blocks Shizuku's Start button. Start it once from a computer "
+                + "instead (Shizuku › \"Start by connecting to a computer\" › View command). After that first "
+                + "start it restarts itself after every reboot, no computer needed."));
+
+        autoStartStatus = new TextView(this);
+        autoStartStatus.setTextSize(15);
+        autoStartStatus.setPadding(0, dp(12), 0, 0);
+        col.addView(autoStartStatus);
+        bootBtn = button(col, "Open Shizuku to turn on \"Start on boot\"", v -> ShizukuSetup.openShizuku(this));
+        switchBtn = button(col, "Switch to the auto-start version of Shizuku", v -> confirmSwitch());
+        installReceiver = ShizukuSetup.register(this, this::refresh);
 
         // ---- Wi-Fi ----
         col.addView(heading("Faster connection (Wi-Fi)"));
@@ -168,6 +207,45 @@ public class MainActivity extends Activity {
         return v;
     }
 
+    private TextView stepText(String t) {
+        TextView v = para(t);
+        v.setPadding(0, dp(12), 0, 0);
+        return v;
+    }
+
+    private void confirmSwitch() {
+        if (!ShizukuSetup.otherProfilesWithShizuku(this).isEmpty()) { explainOtherProfile(); return; }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Switch Shizuku?")
+                .setMessage("Your Shizuku doesn't restart itself reliably after a reboot. AzTab can replace it with "
+                        + "a version that does (thedjchi's Shizuku, same features plus auto-start).\n\n"
+                        + "Android removes the old one first (confirm it), then installs the new one (tap Install). "
+                        + "You'll pair it with wireless debugging once more, and any other apps that use Shizuku "
+                        + "need to be allowed again.")
+                .setPositiveButton("Switch", (d, w) -> ShizukuSetup.replace(this))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    /** Android keeps one signing key per package across all profiles, so the old Shizuku must go everywhere. */
+    private void explainOtherProfile() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Shizuku is also in another profile")
+                .setMessage("Shizuku is installed in another profile on this phone too (a work profile, Island, "
+                        + "Private space...). Android won't install a different Shizuku until the old one is "
+                        + "removed from every profile.\n\n"
+                        + "Remove it there first: open Settings › Apps, switch to that profile's tab, pick Shizuku "
+                        + "and Uninstall. Then come back here.")
+                .setPositiveButton("Open Apps settings", (d, w) -> startActivity(new Intent(Settings.ACTION_MANAGE_ALL_APPLICATIONS_SETTINGS)))
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    @Override protected void onDestroy() {
+        if (installReceiver != null) try { unregisterReceiver(installReceiver); } catch (Exception ignored) {}
+        super.onDestroy();
+    }
+
     private TextView para(String t) {
         TextView v = new TextView(this);
         v.setTextSize(14);
@@ -225,19 +303,15 @@ public class MainActivity extends Activity {
     }
 
     private void shizukuAction() {
+        android.util.Log.i("AzTabShizukuSetup", "button: state=" + ShizukuHelper.state(this) + " variant=" + ShizukuSetup.variant(this));
         switch (ShizukuHelper.state(this)) {
             case NOT_INSTALLED:
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=" + ShizukuHelper.PKG)));
-                } catch (Exception e) {
-                    startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/RikkaApps/Shizuku/releases/latest")));
-                }
+                if (ShizukuSetup.variant(this) == ShizukuSetup.Variant.ELSEWHERE) explainOtherProfile();
+                else ShizukuSetup.install(this);
                 break;
-            case NOT_RUNNING: {
-                Intent i = getPackageManager().getLaunchIntentForPackage(ShizukuHelper.PKG);
-                if (i != null) startActivity(i);
+            case NOT_RUNNING:
+                ShizukuSetup.openShizuku(this);
                 break;
-            }
             case NO_PERMISSION:
                 ShizukuHelper.requestPermission();
                 break;
@@ -281,6 +355,7 @@ public class MainActivity extends Activity {
         super.onResume();
         if (!hasBtPerm()) requestPerms();
         ensureService();
+        ShizukuSetup.resume(this);
         h.post(tick);
         if (autoShare) {
             autoShare = false;
@@ -316,14 +391,24 @@ public class MainActivity extends Activity {
         else w = "Hotspot: " + s.hotspotState() + "\nTablet link: " + (!s.tabletConnected() ? "not connected" : s.onWifi() ? "✔ Wi-Fi (fast)" : "Bluetooth");
         wifiStatus.setText(w);
         ShizukuHelper.State st = ShizukuHelper.state(this);
+        ShizukuSetup.Variant variant = ShizukuSetup.variant(this);
+        boolean bootOn = variant == ShizukuSetup.Variant.AUTOSTART && ShizukuSetup.startOnBoot(this);
         switch (st) {
             case NOT_INSTALLED:
-                shizukuStatus.setText("Shizuku: ✘ not installed");
-                shizukuBtn.setText("Install Shizuku (Play Store)");
+                if (variant == ShizukuSetup.Variant.ELSEWHERE) {
+                    shizukuStatus.setText("Shizuku: ✘ not installed here, but another profile on this phone (work profile, "
+                            + "Island...) still has a different Shizuku, which blocks installing this one. Remove it there first.");
+                    shizukuBtn.setText("How to remove it from the other profile");
+                } else {
+                    shizukuStatus.setText("Shizuku: ✘ not installed");
+                    shizukuBtn.setText("Install Shizuku (one tap)");
+                }
                 break;
             case NOT_RUNNING:
-                shizukuStatus.setText("Shizuku: installed, ✘ not running (start it after each reboot)");
-                shizukuBtn.setText("Open Shizuku to start it");
+                shizukuStatus.setText(bootOn
+                        ? "Shizuku: installed, ✘ not running yet. After a reboot it starts by itself within a few minutes once Wi-Fi is connected."
+                        : "Shizuku: installed, ✘ not running");
+                shizukuBtn.setText("Open Shizuku and tap Start");
                 break;
             case NO_PERMISSION:
                 shizukuStatus.setText("Shizuku: running, ✘ AzTab not allowed yet");
@@ -333,6 +418,23 @@ public class MainActivity extends Activity {
                 shizukuStatus.setText("Shizuku: ✔ ready" + (s != null && s.isVirtual() ? " — tablet screen running" : ""));
                 shizukuBtn.setText("Reconnect Shizuku");
         }
+        pairBox.setVisibility(st == ShizukuHelper.State.NOT_RUNNING ? View.VISIBLE : View.GONE);
+        String auto;
+        switch (variant) {
+            case NONE: case ELSEWHERE: auto = ""; break;
+            case AUTOSTART:
+                if (bootOn) auto = "Auto-start after reboot: ✔ on (Shizuku needs Wi-Fi once after each reboot)";
+                else auto = "Auto-start after reboot: ✘ off. In Shizuku, tap ⚙ (top right) and turn on \"Start on boot\".";
+                break;
+            default:
+                auto = "Auto-start after reboot: ✘ this Shizuku build doesn't restart itself reliably after a reboot";
+        }
+        String problem = s != null ? s.autoStartProblem : null;
+        if (problem != null && !problem.isEmpty() && variant != ShizukuSetup.Variant.NONE) auto += "\n(setup problem: " + problem.trim() + ")";
+        autoStartStatus.setText(auto);
+        autoStartStatus.setVisibility(auto.isEmpty() ? View.GONE : View.VISIBLE);
+        bootBtn.setVisibility(variant == ShizukuSetup.Variant.AUTOSTART && !bootOn ? View.VISIBLE : View.GONE);
+        switchBtn.setVisibility(variant == ShizukuSetup.Variant.OFFICIAL || variant == ShizukuSetup.Variant.OTHER ? View.VISIBLE : View.GONE);
         if (s != null && st == ShizukuHelper.State.READY) s.shizukuChanged();
         permBtn.setVisibility(hasBtPerm() ? View.GONE : View.VISIBLE);
         touchBtn.setVisibility(touch ? View.GONE : View.VISIBLE);

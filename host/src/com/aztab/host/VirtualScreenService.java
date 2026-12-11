@@ -154,6 +154,31 @@ public class VirtualScreenService extends IVirtualScreen.Stub {
         try { new ProcessBuilder("input", "keyevent", "KEYCODE_WAKEUP").start().waitFor(); } catch (Exception ignored) {}
     }
 
+    @Override public String prepareAutoStart() {
+        String shizuku = ShizukuSetup.PKG;
+        StringBuilder out = new StringBuilder();
+        java.util.List<String[]> cmds = new java.util.ArrayList<>();
+        cmds.add(new String[]{"pm", "grant", shizuku, "android.permission.WRITE_SECURE_SETTINGS"});
+        cmds.add(new String[]{"cmd", "deviceidle", "whitelist", "+" + shizuku});
+        cmds.add(new String[]{"cmd", "deviceidle", "whitelist", "+com.aztab.host"});
+        for (String[] c : cmds) {
+            try {
+                Process p = new ProcessBuilder(c).redirectErrorStream(true).start();
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                    String line;
+                    while ((line = r.readLine()) != null) sb.append(line).append(' ');
+                }
+                int code = p.waitFor();
+                if (code != 0) out.append(String.join(" ", c)).append(": ").append(sb.toString().trim()).append('\n');
+            } catch (Exception e) {
+                out.append(String.join(" ", c)).append(": ").append(e).append('\n');
+            }
+        }
+        Log.i(TAG, "prepareAutoStart: " + (out.length() == 0 ? "ok" : out));
+        return out.toString();
+    }
+
     @Override public boolean hasTaskOn(String pkg) {
         if (displayId < 0) return false;
         try {

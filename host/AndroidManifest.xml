@@ -16,6 +16,9 @@
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
     <!-- From the rikka.shizuku:provider manifest (merged by hand: this build has no manifest merger). -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+    <!-- One-tap install of the bundled Shizuku, and removing a Shizuku build that can't auto-start. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
 
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
