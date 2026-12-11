@@ -27,6 +27,8 @@ itself after every reboot once the phone is on Wi-Fi.
 ## Features
 - **Independent tablet screen** (with Shizuku): Maps, Uber Driver, YouTube Music, etc. run on a virtual display
   sized for the tablet while the phone shows something else. Tablet keyboard (⌨) types into it.
+- **Mirror toggle** (host app, "Show on the phone screen too"): the tablet mirrors the phone's own screen instead,
+  so the app shows on both and can be controlled from either; follows phone rotation (Shizuku, no capture prompt).
 - **Phone screen off while driving**: pressing power turns the phone's panel off but the tablet keeps running;
   press power again to use the phone normally. Falls back to a black screen without Shizuku.
 - **Fast Wi-Fi link**: connects over Bluetooth, then switches to Wi-Fi automatically (the phone's regular

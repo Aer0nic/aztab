@@ -152,6 +152,17 @@ public class MainActivity extends Activity {
         wifiStatus.setPadding(0, dp(4), 0, 0);
         col.addView(wifiStatus);
 
+        // ---- Tablet screen mode ----
+        col.addView(heading("What the tablet shows"));
+        col.addView(para("Off (recommended for driving): apps you open from the tablet dock run on their own "
+                + "tablet-sized screen, and the phone stays free for Uber Eats or anything else.\n\n"
+                + "On: the tablet mirrors the phone's own screen instead. The app shows on both, so you can control it "
+                + "from the phone or the tablet and both update live. The phone screen has to stay on for this "
+                + "(the phone-screen-off feature below only applies when this is off). Needs Shizuku; flips live."));
+        toggle(col, "Show on the phone screen too (mirror)", "mirror", false, on -> {
+            if (HostService.instance != null) HostService.instance.mirrorPrefChanged();
+        });
+
         // ---- Phone screen ----
         col.addView(heading("Phone screen while driving"));
         col.addView(para("Android stops every screen, the tablet's included, when the phone goes to sleep. So while "

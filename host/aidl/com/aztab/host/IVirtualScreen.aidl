@@ -30,4 +30,6 @@ interface IVirtualScreen {
      * the shell may not change another app's components.) Returns problems, empty if none.
      */
     String prepareAutoStart() = 13;
+    /** Creates a display mirroring the phone's own screen into {@code surface}; input then goes to the phone screen. */
+    int createMirror(String name, int width, int height, in Surface surface) = 14;
 }

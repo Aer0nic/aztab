@@ -51,7 +51,7 @@ public class HostService extends Service implements Link.Handler, ScreenStreamer
     private volatile boolean virtualStarting;
     private final VirtualInput vinput = new VirtualInput();
     private volatile int viewW, viewH, viewDpi;
-    private final Runnable releaseVirtual = () -> { if (this.streamer.isVirtual() && !this.link.isConnected()) this.streamer.stop(); };
+    private final Runnable releaseVirtual = () -> { if ((this.streamer.isVirtual() || this.streamer.isMirror()) && !this.link.isConnected()) this.streamer.stop(); };
 
     private Link link;
     private ScreenStreamer streamer;
@@ -91,7 +91,7 @@ public class HostService extends Service implements Link.Handler, ScreenStreamer
                 wh.post(() -> prepareAutoStart(svc));
                 wh.post(HostService.this::maybeStartVirtual);
             }
-            @Override public void onServiceLost() { if (streamer.isVirtual()) streamer.stop(); }
+            @Override public void onServiceLost() { if (streamer.isVirtual() || streamer.isMirror()) streamer.stop(); }
         });
         shizuku.bindIfReady();
         android.content.IntentFilter sf = new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF);
@@ -142,13 +142,40 @@ public class HostService extends Service implements Link.Handler, ScreenStreamer
 
     private boolean projectionActive() { return streamer.isActive() && !streamer.isVirtual(); }
 
+    /** "Show on phone too": mirror the phone's own screen instead of the independent tablet screen. */
+    boolean mirrorWanted() { return getSharedPreferences("host", MODE_PRIVATE).getBoolean("mirror", false); }
+    boolean isMirror() { return streamer.isMirror(); }
+
+    /** Host app toggle flipped: switch the running stream between mirror and independent screen. */
+    void mirrorPrefChanged() {
+        wh.post(() -> {
+            if (!link.isConnected() || !streamer.isActive()) return;
+            if (mirrorWanted() ? !streamer.isMirror() : !streamer.isVirtual()) maybeStartVirtual();
+        });
+    }
+
     private String lastApp() { return getSharedPreferences("host", MODE_PRIVATE).getString("lastApp", DEFAULT_APP); }
 
     /** Starts the tablet-shaped virtual screen when Shizuku, the tablet and its viewport are all ready. */
     private void maybeStartVirtual() {
         IVirtualScreen svc = shizuku.service();
         if (svc == null) { shizuku.bindIfReady(); return; }
-        if (streamer.isVirtual() || virtualStarting || !link.isConnected() || viewW <= 0) return;
+        if (virtualStarting || !link.isConnected() || viewW <= 0) return;
+        if (mirrorWanted()) {
+            if (streamer.isMirror()) return;
+            // Apps leave the tablet screen for the phone's when the virtual display goes away.
+            BlackoutActivity.dismiss();
+            if (panelOff) setPanel(true);
+            virtualStarting = true;
+            streamer.startMirror(svc, () -> wh.post(() -> {
+                virtualStarting = false;
+                updateWake();
+                pushStatus();
+            }));
+            wh.postDelayed(() -> virtualStarting = false, 5000);
+            return;
+        }
+        if (streamer.isVirtual()) return;
         if (projectionActive()) streamer.stop();   // switch from mirroring to the virtual screen
         virtualStarting = true;
         streamer.startVirtual(svc, viewW, viewH, viewDpi, () -> wh.post(() -> {
@@ -407,6 +434,7 @@ public class HostService extends Service implements Link.Handler, ScreenStreamer
 
     private void updateWake() {
         // Mirroring needs the phone screen on; the virtual screen keeps running with the phone locked.
+        // (Shizuku mirroring too: apps on the phone screen only render while it is on.)
         boolean want = link.isConnected() && projectionActive();
         if (want && wake == null) {
             PowerManager pm = getSystemService(PowerManager.class);
@@ -453,7 +481,7 @@ public class HostService extends Service implements Link.Handler, ScreenStreamer
         wh.removeCallbacks(releaseVirtual);
         wh.removeCallbacks(tabletGone);
         Log.i(TAG, "tablet connected");
-        wh.post(() -> { startFg(projectionActive()); updateWake(); });
+        wh.post(() -> { startFg(streamer.isProjection()); updateWake(); });
     }
 
     @Override public void onDisconnected(Link.Session s) {
@@ -464,7 +492,7 @@ public class HostService extends Service implements Link.Handler, ScreenStreamer
         wh.postDelayed(releaseVirtual, 30_000);
         wh.removeCallbacks(tabletGone);
         wh.postDelayed(tabletGone, 30_000);
-        wh.post(() -> { startFg(projectionActive()); updateWake(); });
+        wh.post(() -> { startFg(streamer.isProjection()); updateWake(); });
     }
 
     @Override public void onMessage(Link.Session s, byte type, DataInputStream in) throws IOException {
@@ -504,6 +532,11 @@ public class HostService extends Service implements Link.Handler, ScreenStreamer
                 IVirtualScreen svc = shizuku.service();
                 if (streamer.isVirtual() && svc != null) {
                     android.view.MotionEvent ev = vinput.onTouch(action, id, x, y, streamer.videoW(), streamer.videoH());
+                    if (ev != null) { try { svc.injectMotion(ev); } catch (Exception ignored) {} ev.recycle(); }
+                    break;
+                }
+                if (streamer.isMirror() && svc != null) {   // real-time touches straight into the phone screen
+                    android.view.MotionEvent ev = vinput.onTouch(action, id, x, y, streamer.contentW(), streamer.contentH());
                     if (ev != null) { try { svc.injectMotion(ev); } catch (Exception ignored) {} ev.recycle(); }
                     break;
                 }

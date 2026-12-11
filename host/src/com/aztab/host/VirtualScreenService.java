@@ -35,6 +35,8 @@ public class VirtualScreenService extends IVirtualScreen.Stub {
     private final Context base;
     private VirtualDisplay vd;
     private int displayId = -1;
+    /** Display that injected input goes to: the virtual display, or the phone screen (0) when mirroring. */
+    private int inputDisplay = -1;
     private Object inputManager;
     private Method injectMethod, setDisplayIdMethod;
 
@@ -83,11 +85,39 @@ public class VirtualScreenService extends IVirtualScreen.Stub {
                     | OWN_DISPLAY_GROUP | ALWAYS_UNLOCKED | TOUCH_FEEDBACK_DISABLED | OWN_FOCUS;
             vd = dm.createVirtualDisplay(name, width, height, dpi, surface, flags);
             displayId = vd.getDisplay().getDisplayId();
+            inputDisplay = displayId;
             Log.i(TAG, "virtual display " + displayId + " " + width + "x" + height + " @" + dpi + "dpi");
             return displayId;
         } catch (Throwable t) {
             Log.e(TAG, "create failed", t);
             throw new IllegalStateException("create virtual display failed: " + t);
+        }
+    }
+
+    @Override public synchronized int createMirror(String name, int width, int height, Surface surface) {
+        release();
+        try {
+            VirtualDisplay v = null;
+            try {
+                // Hidden API 34+: DisplayManager.createVirtualDisplay(name, w, h, displayIdToMirror, surface) (as scrcpy)
+                Method m = DisplayManager.class.getMethod("createVirtualDisplay", String.class, int.class, int.class, int.class, Surface.class);
+                v = (VirtualDisplay) m.invoke(null, name, width, height, 0, surface);
+            } catch (Throwable t) {
+                Log.w(TAG, "mirror API unavailable: " + t);
+            }
+            if (v == null) {
+                Constructor<DisplayManager> c = DisplayManager.class.getDeclaredConstructor(Context.class);
+                c.setAccessible(true);
+                v = c.newInstance(shellContext()).createVirtualDisplay(name, width, height, 160, surface, PUBLIC | (1 << 4) /* AUTO_MIRROR */);
+            }
+            vd = v;
+            displayId = v.getDisplay() != null ? v.getDisplay().getDisplayId() : 1;
+            inputDisplay = 0;
+            Log.i(TAG, "mirror display " + displayId + " " + width + "x" + height);
+            return displayId;
+        } catch (Throwable t) {
+            Log.e(TAG, "mirror failed", t);
+            throw new IllegalStateException("mirror display failed: " + t);
         }
     }
 
@@ -105,6 +135,7 @@ public class VirtualScreenService extends IVirtualScreen.Stub {
             vd.release();
             vd = null;
             displayId = -1;
+            inputDisplay = -1;
         }
     }
 
@@ -240,7 +271,7 @@ public class VirtualScreenService extends IVirtualScreen.Stub {
                 injectMethod = cls.getMethod("injectInputEvent", InputEvent.class, int.class);
                 setDisplayIdMethod = InputEvent.class.getMethod("setDisplayId", int.class);
             }
-            setDisplayIdMethod.invoke(ev, displayId);
+            setDisplayIdMethod.invoke(ev, inputDisplay);
             return (Boolean) injectMethod.invoke(inputManager, ev, 0 /* INJECT_INPUT_EVENT_MODE_ASYNC */);
         } catch (Throwable t) {
             Log.w(TAG, "inject failed", t);

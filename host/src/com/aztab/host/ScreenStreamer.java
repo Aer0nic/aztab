@@ -57,8 +57,62 @@ final class ScreenStreamer {
     private volatile int remoteDisplayId = -1;
     private int viewW, viewH, viewDpi;
 
+    /** Shizuku mirror: the phone's own screen, shown on the tablet too (no MediaProjection needed). */
+    private volatile boolean mirror;
+
     boolean isActive() { return projection != null || remoteDisplayId >= 0; }
-    boolean isVirtual() { return remoteDisplayId >= 0; }
+    boolean isVirtual() { return remoteDisplayId >= 0 && !mirror; }
+    boolean isMirror() { return remoteDisplayId >= 0 && mirror; }
+    boolean isProjection() { return projection != null; }
+    /** Phone screen size in px (what tablet touches map to while mirroring). */
+    int contentW() { return contentW; }
+    int contentH() { return contentH; }
+
+    private DisplayManager.DisplayListener rotationListener;
+
+    private Point phoneSize() {
+        Display d = ((DisplayManager) ctx.getSystemService(Context.DISPLAY_SERVICE)).getDisplay(Display.DEFAULT_DISPLAY);
+        Point p = new Point();
+        d.getRealSize(p);
+        return p;
+    }
+
+    /** Mirrors the phone's screen to the tablet through the Shizuku service; follows phone rotation. */
+    void startMirror(IVirtualScreen svc, Runnable onReady) {
+        h.post(() -> {
+            try {
+                stopInternal(false);
+                remote = svc;
+                mirror = true;
+                Point p = phoneSize();
+                contentW = p.x; contentH = p.y;
+                densityDpi = ctx.getResources().getDisplayMetrics().densityDpi;
+                createEncoder();
+                remoteDisplayId = svc.createMirror("AzTab mirror", videoW, videoH, encSurface);
+                DisplayManager dm = (DisplayManager) ctx.getSystemService(Context.DISPLAY_SERVICE);
+                rotationListener = new DisplayManager.DisplayListener() {
+                    @Override public void onDisplayAdded(int id) {}
+                    @Override public void onDisplayRemoved(int id) {}
+                    @Override public void onDisplayChanged(int id) {
+                        if (id != Display.DEFAULT_DISPLAY || !isMirror()) return;
+                        Point q = phoneSize();
+                        if (q.x == contentW && q.y == contentH) return;
+                        contentW = q.x; contentH = q.y;
+                        reconfigure();
+                    }
+                };
+                dm.registerDisplayListener(rotationListener, h);
+                if (onReady != null) onReady.run();
+            } catch (Exception e) {
+                Log.e(TAG, "mirror start failed", e);
+                remote = null;
+                remoteDisplayId = -1;
+                mirror = false;
+                releaseEncoder();
+                sink.onStopped();
+            }
+        });
+    }
 
     /** Starts a tablet-shaped virtual display. viewW/viewH = tablet video area in px, viewDpi = tablet density. */
     void startVirtual(IVirtualScreen svc, int vw, int vh, int vdpi, Runnable onReady) {
@@ -66,6 +120,7 @@ final class ScreenStreamer {
             try {
                 stopInternal(false);
                 remote = svc;
+                mirror = false;
                 viewW = vw; viewH = vh; viewDpi = vdpi;
                 contentW = vw; contentH = vh;
                 createEncoder();
@@ -290,12 +345,12 @@ final class ScreenStreamer {
     }
 
     private void reconfigure() {
-        if (isVirtual()) {
+        if (remote != null && remoteDisplayId >= 0) {
             try {
                 remote.setSurface(null);
                 releaseEncoder();
                 createEncoder();
-                remote.resize(videoW, videoH, virtualDpi());
+                remote.resize(videoW, videoH, mirror ? densityDpi : virtualDpi());
                 remote.setSurface(encSurface);
             } catch (Exception e) {
                 Log.e(TAG, "virtual reconfigure failed", e);
@@ -318,6 +373,11 @@ final class ScreenStreamer {
 
     private void stopInternal(boolean notify) {
         boolean wasActive = isActive();
+        if (rotationListener != null) {
+            ((DisplayManager) ctx.getSystemService(Context.DISPLAY_SERVICE)).unregisterDisplayListener(rotationListener);
+            rotationListener = null;
+        }
+        mirror = false;
         if (remote != null) {
             try { remote.release(); } catch (Exception ignored) {}
             remote = null;
