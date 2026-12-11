@@ -1,0 +1,5 @@
+build/
+host/assets/
+debug.keystore
+local.env
+*.class

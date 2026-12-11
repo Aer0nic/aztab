@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="a11y_desc">Lets the AzTab tablet tap, swipe and press Back/Home on this phone, and open apps from the tablet dock. It does not read screen content.</string>
+</resources>
